@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://render.com/schema/render.yaml.json
+services:
+  - type: cron
+    name: garmin-daily-sync
+    runtime: python
+    region: singapore
+    plan: starter
+    schedule: "17 1 * * *"
+    # 12:17 pm Melbourne during AEDT, 11:17 am during AEST.
+    buildCommand: pip install --require-hashes -r requirements.txt
+    startCommand: python tracker.py cloud-sync
+    autoDeployTrigger: "off"
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.11"
+      - key: DATA_DIR
+        value: /tmp/garmin-tracker
+      - key: GARMIN_TIMEZONE
+        value: Australia/Melbourne
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_BUCKET
+        value: garmin-tracker
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: TOKEN_ENCRYPTION_KEY
+        sync: false
