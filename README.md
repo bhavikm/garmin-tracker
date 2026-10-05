@@ -179,6 +179,36 @@ dates/timestamps separately.
 
 ## Download the analysis database
 
+For frequent local queries and the scheduled health reports, use the refreshable cache:
+
+```sh
+uv run python local_analysis.py refresh
+sqlite3 -readonly data/local/analysis.sqlite
+# Refresh and prepare evidence for yesterday / the last completed calendar week:
+uv run python local_analysis.py daily
+uv run python local_analysis.py weekly
+```
+
+The helper downloads only changed snapshots, verifies their checksum and SQLite
+integrity, then updates the local pointer. A failed download preserves the previous
+cache and exits with an error. It only reads R2 and never uses the Garmin login session.
+The analysis guide and tests describe missing-data, partial-day and baseline handling.
+
+Two local Codex automations are active on this chat: **Garmin daily refresh and insights**
+at 13:00 Melbourne, and **Garmin weekly health review** on Mondays at 13:30 Melbourne.
+They run this helper, analyse its evidence, save Markdown alongside JSON under
+`data/reports/`, and return their reports to this chat. Daily reports cover yesterday;
+weekly reports cover the previous completed Monday–Sunday week. Both use older data
+only as comparison context. See [ANALYSIS_GUIDE.md](ANALYSIS_GUIDE.md).
+
+The Mac and Codex must be available for local scheduled runs. These are not a server-side
+guarantee that the Mac updates while asleep/offline. The next successful local run
+downloads the current cloud snapshot. Render's collection continues independently.
+No new model API key or always-on query server was added. Scheduled analyses consume
+the app's normal AI usage. Cached database versions and reports are retained locally.
+
+The original one-off download command is also available:
+
 ```sh
 uv run python tracker.py --data-dir data/downloaded-snapshot pull
 ```
@@ -193,6 +223,9 @@ not every original FIT archive or the authentication session.
 uv run pytest -q
 uv run ruff check tracker.py setup_env.py tests
 uv run ruff format --check tracker.py setup_env.py tests
+# Include the local automation helper in checks:
+uv run ruff check local_analysis.py
+uv run ruff format --check local_analysis.py
 ```
 
 Tests cover updated-source preservation, idempotent records, missing-date recovery,

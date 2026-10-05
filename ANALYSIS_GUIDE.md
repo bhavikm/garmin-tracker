@@ -1,0 +1,119 @@
+# Local health analysis
+
+Run from this project, or use absolute paths:
+
+```sh
+uv run --project /Users/bhavik/projects/garmin-tracker python /Users/bhavik/projects/garmin-tracker/local_analysis.py daily
+uv run --project /Users/bhavik/projects/garmin-tracker python /Users/bhavik/projects/garmin-tracker/local_analysis.py weekly
+```
+
+Both commands first check R2 and download a changed snapshot. `refresh` performs just
+that step for ad hoc queries. They do not call Garmin, download its session, or write
+to R2. Render remains the sole cloud writer. Never use `tracker.py sync`, `cloud-sync`,
+`bootstrap-cloud`, or `push-session` in an analysis automation.
+
+The stable local query path is `data/local/analysis.sqlite`, a pointer to a validated,
+versioned database. `data/local/current.json` holds its provenance and the latest
+successful R2 check. Historical downloaded snapshots are retained locally. Use SQLite
+read-only mode (`local_analysis.read_db`) for queries. Keep derived output separate.
+Only the manifest and referenced database snapshot are downloaded; raw FIT/ZIP files
+and Garmin authentication are not copied. Existing dated downloads are not overwritten.
+
+Each daily/weekly command prints the absolute path of a JSON evidence packet. Read
+that exact file, then write the narrative report beside it, using the same basename
+and `.md` extension. Reports and evidence remain in ignored `data/reports/`. Do not
+commit health records, print `.env`, expose secrets, or publish reports externally.
+These automations are allowed to create local reports and present them in this chat.
+
+## Dates and freshness
+
+- Use Australia/Melbourne calendar dates, including daylight saving.
+- Daily means yesterday only. Older dates provide context, not substitute target data.
+- Weekly means the previous completed Monday–Sunday week, even when run later in the week.
+- The comparison window is the 28 calendar days immediately before the target period.
+  Always show the actual observation count. A missing day is not zero.
+- The source collection time, R2 retrieval time, and watch upload time are different.
+  A successful pull does not prove Garmin has recent measurements. Check all available
+  timestamps and collection failures before describing data as current or complete.
+- Responses fetched before their calendar day ended are marked partial and excluded
+  from computed baseline comparisons. This conservative check also applies to sleep;
+  the sleep record can be described as available but not confirmed final.
+- A response fetched after day-end does not prove continuous wear or all-day sensor
+  coverage. Check per-day telemetry counts and missingness. Avoid anomalous comparisons
+  when a day's coverage is materially lower than the reference days.
+- More than 36 hours since the last successful cloud collection raises a stale-data
+  warning. It is an operational threshold, not a medical rule.
+- If refresh fails, report the failure and cached-data timestamp if available. Do not
+  silently continue with old data or claim the local copy is fresh. Do not change cloud
+  configuration, run a second collector, or attempt interactive login during automation.
+
+## Metrics and interpretation
+
+`records` contains raw response JSON keyed by kind/date or activity ID. `fit_messages`
+holds decoded source messages. Some FIT types have only numeric IDs: do not guess their
+meaning. API and FIT measurements overlap; do not count them as separate observations.
+
+The evidence packet normalizes steps, resting heart rate (bpm), Garmin stress (0–100),
+sleep duration (hours), sleep score (0–100), overnight HRV (ms), Body Battery high/low
+(0–100), and respiration (breaths/minute). Null, negative markers, and invalid zero
+heart-rate/HRV/respiration values are missing; genuine zero steps/stress are retained.
+Garmin sleep calendar dates typically identify the night ending on that date; preserve
+the provided date rather than shifting records. HRV status/baseline are Garmin's own
+estimates. Training/VO2 estimates can predate the requested day. An empty activity list
+means no recorded activities returned, not no movement or exercise.
+
+Comparisons require at least seven usable reference observations and one target day
+(daily) or five usable target days (weekly). These are reporting safeguards, not clinical
+thresholds. A short or sparse baseline should be called preliminary. Weekly totals
+over incomplete data must be labelled partial, with days included. Do not extrapolate
+them into a full week or compare them directly with complete-week totals. Weekly means
+can compare available days only when their coverage is stated and reasonably comparable.
+
+## Report contract
+
+Daily: approximately 150–300 words; include target date, freshness/coverage, the two or
+three most meaningful observations, and at most two practical suggestions. Include
+positive feedback when supported. It is fine to say there was no clear unusual change;
+do not manufacture a surprise, warning, tip, or compliment just to fill a category.
+
+Weekly: approximately 300–500 words; include exact dates, valid days/nights, a compact
+metric comparison, patterns across the week, supported positives, caveats, and two or
+three practical priorities. Avoid repeating seven daily reports.
+
+For every claimed change, give the target value, comparison statistic and period,
+observation count, and enough context to judge missing/partial data. Prefer robust
+personal medians to population rankings. When history is insufficient, describe the
+available data and say what cannot yet be concluded. Keep exploratory correlations
+explicitly tentative; these records do not establish causation. Do not search many
+relationships merely to find a dramatic result.
+
+Focus on low-risk, specific wellness actions: maintaining a consistent sleep routine,
+making room for rest, gentle movement breaks, or checking device wear/sync when data
+are absent. Advice must fit the actual evidence and acknowledge unknown context. Do
+not infer alcohol use, illness, medication effects, mental state, or other causes from
+watch measurements. Avoid weight-loss/calorie prescriptions, medication advice, hard
+training prescriptions, disease diagnoses, or medical reassurance from normal readings.
+Higher HRV/steps and lower resting heart rate are not universally better.
+
+Distinguish a data-quality warning from a sustained unexpected personal change. A single
+watch outlier is not a medical emergency. Repeated unexplained changes or user-reported
+symptoms can warrant discussing the observations with a clinician. Do not invent symptom
+reports or repeat emergency disclaimers in routine reports. Browse authoritative health
+sources if offering specific medical guidance beyond the general wellness scope.
+
+Reference sources checked 6 October 2026:
+
+- Garmin's [HRV explanation](https://www.garmin.com/en-GB/garmin-technology/health-science/hrv-status/)
+  describes a personalized baseline established over roughly three weeks. Our smaller
+  local comparison window/observation minimum does not replace Garmin's baseline.
+- CDC's [sleep guidance](https://www.cdc.gov/sleep/about/) describes age-dependent sleep
+  needs and regular sleep habits. Do not assume an age-specific target or interpret a
+  wearable sleep score as a clinical measurement.
+
+## Scheduled operation
+
+Daily: 13:00 Melbourne. Weekly: Monday 13:30 Melbourne. Both refresh before reporting.
+These times follow the Render collector (12:17 AEDT / 11:17 AEST). Scheduled local
+execution requires this Mac and Codex to be available; the next successful local run
+refreshes to the latest cloud snapshot. The cloud collector is independent of the Mac.
+The reports are generated by the Codex automation, not by a separately billed model API.
