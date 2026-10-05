@@ -10,9 +10,21 @@ Garmin read/download methods. Its account token can have broader permissions.
 - Verified ZIP integrity and decoded **10 FIT files / 6,879 messages** with the official Garmin FIT SDK.
 - Requested Garmin's full-account export. Garmin confirmed submission; the archive is pending.
 - Local importer, daily collector, R2 checkpoint logic, and Render Blueprint are implemented.
-- **Not deployed.** Garmin API login, R2 activation/credentials, a separate Render workspace,
-  and live cloud verification remain outstanding.
-- Unit tests simulate Garmin/R2. The actual downloaded FIT sample was tested locally.
+- Garmin API login and live collection verified for all ten streams over seven recent
+  days, plus one older activity date. Sleep and HRV sample values match the FIT export.
+- R2 bootstrapped and downloaded back successfully: identical database, valid SQLite
+  integrity, all referenced originals present, and encrypted Garmin session verified.
+- Private GitHub repository published and connected to Render. Dedicated workspace:
+  **Garmin Tracker** (`tea-db1o24btqb8s73e0f8cg`).
+- **Deployed:** [garmin-daily-sync on Render](https://dashboard.render.com/cron/crn-db1oe360tbcc73bq16fg).
+  Manual cloud execution succeeded on 5 October 2026 at 10:26 pm Melbourne time.
+  All ten streams completed without errors; repeat collection preserved row counts.
+- Verified the resulting cloud database, all referenced raw objects, encrypted session,
+  and receipt of a Render failure email. The first automatic daily trigger is due
+  6 October 2026 at 12:17 pm Melbourne time and has not yet been observed.
+- Full-history import is pending Garmin's bulk export. Current coverage is the latest
+  seven days plus one older activity date, not the entire account history.
+- Unit tests simulate Garmin/R2; the API and R2 checks above used the live services.
 
 ## Local setup
 
@@ -137,6 +149,8 @@ Render's cron is the sole cloud writer. `cloud-sync` refuses to run outside Rend
 Do not create a second cron against the same bucket or reuse its token for simultaneous
 local syncing. Render serializes scheduled runs, but manually triggering an active job
 cancels the current run. Wait for it to finish before triggering another.
+The dashboard's run list can lag behind execution. An empty or unchanged list does not
+prove the job is idle; check logs and a completed run event before triggering again.
 
 Each cloud run:
 
@@ -157,10 +171,11 @@ If Garmin requires a fresh login, wait for the cron to be idle, run `tracker.py 
 locally, then `tracker.py push-session`. This replaces only its encrypted session.
 Do not bootstrap again or overwrite the cloud database to repair authentication.
 
-Configure Render job-failure notifications and verify a deliberately failed test run
-before relying on them. An independent missed-run alert is not wired yet. The manifest
-stores `last_success_at` to support it. Successful collection does not prove the watch
-has synced recently; inspect source dates/timestamps separately.
+Render workspace notifications are set to **Email / Only failure notifications**.
+Failure-email delivery was verified on 5 October 2026 during cloud testing. An independent
+missed-run alert is not wired yet. The manifest stores `last_success_at` to support it.
+Successful collection does not prove the watch has synced recently; inspect source
+dates/timestamps separately.
 
 ## Download the analysis database
 
@@ -172,7 +187,7 @@ The destination must not already contain `analysis.sqlite`; use a new directory 
 download. Open the file with SQLite, Python, or a notebook. `pull` downloads the database,
 not every original FIT archive or the authentication session.
 
-## Checks and remaining live proof
+## Checks and live verification
 
 ```sh
 uv run pytest -q
@@ -184,10 +199,19 @@ Tests cover updated-source preservation, idempotent records, missing-date recove
 partial failures, rate-limit stopping, cloud snapshot recovery, stale writes, snapshot
 retention, checksum validation, encrypted token refresh, and safe ZIP handling.
 
-Before calling deployment complete: verify Garmin login and actual API coverage; compare
-one day's API results with Connect; bootstrap R2; run Render successfully; verify the
-new objects and manifest; pull and query the database; verify a second run does not
-duplicate data; verify failure notifications. These checks require the remaining account setup.
+Completed on 5 October 2026: live Garmin login and API coverage; sleep/HRV comparison
+against the downloaded Connect FIT export; R2 bootstrap and database round trip;
+successful Render execution; newer cloud manifest; database integrity and SQL views;
+repeat-run deduplication; encrypted-session recovery; and actual failure-email delivery.
+The initial verification was interrupted by a manual retry while the dashboard lagged.
+That retry collected successfully but failed to publish from its older checkpoint,
+consistent with the conditional-write protection; the subsequent idle-only run succeeded.
+No application-code change was needed. The live code is commit `5f71538`.
+
+The latest verified local database is `data/verified-render/analysis.sqlite`. It contains
+82 API records, 11 FIT files, and 11,083 FIT messages. These are initial verification
+counts, not a target or completeness guarantee. The normal daily timer and bulk-history
+import still need observation/completion; there is no independent missed-run monitor.
 
 Expected small-job budget: **US$1–3/month**, subject to measured runtime and archive size.
 Render has a US$1 cron minimum. R2 Standard includes 10 GB-month and request allowances.
