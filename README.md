@@ -1,14 +1,34 @@
 # Garmin Tracker
 
 Personal Garmin archive: a daily Python job on Render, private Cloudflare R2 storage,
-and a downloadable SQLite database for custom analysis. The collector only calls
+SQLite analysis, local reports, and a local web dashboard. The collector only calls
 Garmin read/download methods. Its account token can have broader permissions.
 
-## Current status
+## Documentation
+
+| Document | What it covers |
+| --- | --- |
+| [Repository architecture](docs/ARCHITECTURE.md) | Stack, component map, data flow, storage, and repository organization. |
+| [Development guide](docs/DEVELOPMENT.md) | Setup, command effects, tests, change locations, and dependency management. |
+| [Local dashboard](DASHBOARD.md) | Starting the dashboard, tiles, period views, filters, and coverage. |
+| [Analysis guide](ANALYSIS_GUIDE.md) | Daily/weekly report workflow, freshness, metric interpretation, and evidence rules. |
+| [Agent instructions](AGENTS.md) | Development, private-data, and deployment constraints. |
+
+Setup, collection, historical import, and R2/Render operating instructions follow
+below. The architecture guide distinguishes source code from ignored private data.
+
+## Recorded operational status
+
+These entries record verification performed on the dates shown. They are not a live
+status check; refresh the analysis cache to inspect current collection freshness.
 
 - Downloaded the **4 October 2026** wellness export through signed-in Chrome.
 - Verified ZIP integrity and decoded **10 FIT files / 6,879 messages** with the official Garmin FIT SDK.
-- Requested Garmin's full-account export. Garmin confirmed submission; the archive is pending.
+- Garmin's full-account export arrived on 6 October 2026. Local import includes
+  **2,578 daily summaries, 2,426 sleep records, 232 activities and 1,350 matched HRV nights**.
+  The original 104 MB ZIP preserves all 28,333 FIT files and 214 JSON documents.
+  Original ZIP and derived history database were uploaded to private R2 and checksum
+  verified by downloading them again. Local daily and weekly evidence runs include history.
 - Local importer, daily collector, R2 checkpoint logic, and Render Blueprint are implemented.
 - Garmin API login and live collection verified for all ten streams over seven recent
   days, plus one older activity date. Sleep and HRV sample values match the FIT export.
@@ -20,13 +40,18 @@ Garmin read/download methods. Its account token can have broader permissions.
   Manual cloud execution succeeded on 5 October 2026 at 10:26 pm Melbourne time.
   All ten streams completed without errors; repeat collection preserved row counts.
 - Verified the resulting cloud database, all referenced raw objects, encrypted session,
-  and receipt of a Render failure email. The first automatic daily trigger is due
-  6 October 2026 at 12:17 pm Melbourne time and has not yet been observed.
-- Full-history import is pending Garmin's bulk export. Current coverage is the latest
-  seven days plus one older activity date, not the entire account history.
+  and receipt of a Render failure email. The R2 checkpoint now reports a successful
+  collection on 6 October 2026 at 12:18 pm Melbourne time.
+- Exported daily/sleep history spans **1 April 2017–5 October 2026**, with gaps;
+  activity summaries span December 2017–September 2026. This is available account
+  history, not a claim of continuous wear or complete telemetry for every date.
 - Unit tests simulate Garmin/R2; the API and R2 checks above used the live services.
 
 ## Local setup
+
+For an interactive view of the stored archive, run `uv run python dashboard.py`
+and open <http://127.0.0.1:8765>. See [Local dashboard](DASHBOARD.md) for period views,
+metric filters, charts, cached mode, and data coverage notes.
 
 ```sh
 cd /Users/bhavik/projects/garmin-tracker
@@ -56,10 +81,41 @@ ZIP and FIT bytes are preserved in `data/raw/`. `fit_files` records provenance;
 Unknown numbered fields are not assigned guessed meanings. Sample dates and timestamps
 are preserved as provided by Garmin; the export date is not substituted for event times.
 
-The importer accepts wellness/activity FIT and ZIP files, including nested FIT ZIPs.
-It does **not yet normalize the JSON formats in Garmin's full-account export**. When the
-full archive arrives, inspect its actual structure before adding import mappings. Large
-ZIPs have explicit size limits; use smaller component archives for large histories.
+The sample importer accepts wellness/activity FIT and ZIP files, including nested FIT
+ZIPs. Use `bulk_import.py` for the full-account export rather than expanding every FIT
+message into the live collector database.
+
+## Full-account history import
+
+`bulk_import.py build ARCHIVE.zip --root data/imports/processed --available-at TIMESTAMP`
+validates nested ZIP members, preserves JSON documents, indexes original files, decodes
+selected FIT summaries, and normalizes daily/sleep/activity/HRV records. Use the export
+email's timestamp for `--available-at`; it is not a watch-sync time. Original archive
+paths are never extracted or executed. Repeated builds replace only the derived history
+database and cannot duplicate rows.
+
+After validating the local result, `bulk_import.py publish ARCHIVE.zip --root
+data/imports/processed` saves the original and compressed history database to private
+R2 under `imports/`, reads both back to verify their checksums, then conditionally
+registers `imports/latest.json`. It never changes `state/latest.json`, authentication,
+or the Render service. A different future export requires explicit reconciliation.
+
+`local_analysis.py` merges the history supplement with each new API snapshot. Existing
+API records win on overlapping kind/key, even if some fields are missing. The history
+fills missing records without replacing newer data or marking API backfill complete.
+No change to the daily/weekly automation commands is needed.
+
+Query the familiar `daily_summary`, `sleep_summary`, and `activities` views against
+`data/local/analysis.sqlite`. Original export JSON is in `export_documents`; nested file
+paths, hashes and decoded message counts are in `export_files`; selected FIT summaries
+are in `export_fit_summaries`. Raw detailed FIT samples remain available inside the ZIP
+for on-demand decoding. Missing historical dates are not invented.
+
+Mappings verified against overlapping API records: daily resting heart rate uses
+`currentDayRestingHeartRate`; activity duration converts milliseconds to seconds and
+distance converts centimetres to metres. Sleep duration sums measured sleep stages,
+excluding awake time. Original field values remain available for audit. See
+`ANALYSIS_GUIDE.md` for partial days and inferred HRV-date limitations.
 
 ## Daily sync and history
 
@@ -195,7 +251,7 @@ cache and exits with an error. It only reads R2 and never uses the Garmin login 
 The analysis guide and tests describe missing-data, partial-day and baseline handling.
 
 Two local Codex automations are active on this chat: **Garmin daily refresh and insights**
-at 13:00 Melbourne, and **Garmin weekly health review** on Mondays at 13:30 Melbourne.
+at 13:00 Melbourne, and **Garmin weekly health review** on Sundays at 19:00 Melbourne.
 They run this helper, analyse its evidence, save Markdown alongside JSON under
 `data/reports/`, and return their reports to this chat. Daily reports cover yesterday;
 weekly reports cover the previous completed Monday–Sunday week. Both use older data
@@ -219,18 +275,10 @@ not every original FIT archive or the authentication session.
 
 ## Checks and live verification
 
-```sh
-uv run pytest -q
-uv run ruff check tracker.py setup_env.py tests
-uv run ruff format --check tracker.py setup_env.py tests
-# Include the local automation helper in checks:
-uv run ruff check local_analysis.py
-uv run ruff format --check local_analysis.py
-```
-
-Tests cover updated-source preservation, idempotent records, missing-date recovery,
-partial failures, rate-limit stopping, cloud snapshot recovery, stale writes, snapshot
-retention, checksum validation, encrypted token refresh, and safe ZIP handling.
+See the [development validation commands](docs/DEVELOPMENT.md#validation) and
+[test map](docs/DEVELOPMENT.md#test-map) for Python, importer, analysis, dashboard,
+and JavaScript checks. Tests use simulated services; the dated live checks below
+are separate evidence.
 
 Completed on 5 October 2026: live Garmin login and API coverage; sleep/HRV comparison
 against the downloaded Connect FIT export; R2 bootstrap and database round trip;
@@ -243,8 +291,8 @@ No application-code change was needed. The live code is commit `5f71538`.
 
 The latest verified local database is `data/verified-render/analysis.sqlite`. It contains
 82 API records, 11 FIT files, and 11,083 FIT messages. These are initial verification
-counts, not a target or completeness guarantee. The normal daily timer and bulk-history
-import still need observation/completion; there is no independent missed-run monitor.
+counts, not a target or completeness guarantee. Use `data/local/analysis.sqlite` for
+current API data plus imported history. There is no independent missed-run monitor.
 
 Expected small-job budget: **US$1–3/month**, subject to measured runtime and archive size.
 Render has a US$1 cron minimum. R2 Standard includes 10 GB-month and request allowances.
