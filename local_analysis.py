@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 
+from bulk_import import EXTRA_TABLES, SCHEMA
 from tracker import R2, encode, local_lock, private_write
 
 PROJECT = Path(__file__).resolve().parent
@@ -51,6 +52,75 @@ def validate_db(path):
             db.execute(f"SELECT 1 FROM {table} LIMIT 1")
 
 
+def supplement(store, root, metadata, previous):
+    """Combine an optional immutable export with API records taking precedence."""
+    content, _ = store.get("imports/latest.json")
+    if content is None:
+        return metadata
+    manifest = json.loads(content)
+    key, digest = manifest["snapshot"], manifest["sha256"]
+    if not re.fullmatch(r"imports/[a-f0-9]{64}/[a-f0-9]{64}\.sqlite\.gz", key):
+        raise ValueError("Unexpected history snapshot key")
+    if not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise ValueError("Unexpected history digest")
+    identifier = hashlib.sha256((metadata["manifest"]["sha256"] + digest).encode()).hexdigest()
+    path = root / "combined" / f"{identifier}.sqlite"
+    reusable = (
+        path.exists()
+        and previous.get("database") == str(path.resolve())
+        and previous.get("database_sha256") == hashlib.sha256(path.read_bytes()).hexdigest()
+    )
+    if not reusable:
+        history_path = root / "history.sqlite"
+        history_reusable = (
+            history_path.exists()
+            and previous.get("history", {}).get("sha256") == digest
+            and previous.get("history_database_sha256")
+            == hashlib.sha256(history_path.read_bytes()).hexdigest()
+        )
+        if not history_reusable:
+            blob, _ = store.get(key)
+            if blob is None or hashlib.sha256(blob).hexdigest() != digest:
+                raise ValueError("History snapshot checksum mismatch")
+            private_write(history_path, gzip.decompress(blob))
+        validate_db(history_path)
+        temporary = root / "combined.next.sqlite"
+        temporary.unlink(missing_ok=True)
+        try:
+            with (
+                contextlib.closing(read_db(Path(metadata["database"]))) as source,
+                contextlib.closing(sqlite3.connect(temporary, uri=True)) as db,
+                db,
+            ):
+                source.backup(db)
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.executescript(SCHEMA)
+                db.execute(
+                    "ATTACH DATABASE ? AS history",
+                    (history_path.resolve().as_uri() + "?mode=ro",),
+                )
+                db.execute("INSERT OR IGNORE INTO records SELECT * FROM history.records")
+                for table in EXTRA_TABLES:
+                    db.execute(f"INSERT INTO {table} SELECT * FROM history.{table}")
+            os.chmod(temporary, 0o600)
+            validate_db(temporary)
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    validate_db(path)
+    return {
+        **metadata,
+        "database": str(path.resolve()),
+        "database_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "history": manifest,
+        "history_database_sha256": previous.get("history_database_sha256")
+        if reusable
+        else hashlib.sha256((root / "history.sqlite").read_bytes()).hexdigest(),
+        "history_rebuilt": not reusable,
+    }
+
+
 def refresh(store, root, now):
     """GET only: never touches auth/, Garmin, or any remote write operation."""
     content, _ = store.get("state/latest.json")
@@ -69,7 +139,8 @@ def refresh(store, root, now):
     reuse = (
         path.exists()
         and previous.get("manifest", {}).get("sha256") == digest
-        and previous.get("database_sha256") == hashlib.sha256(path.read_bytes()).hexdigest()
+        and previous.get("source_database_sha256", previous.get("database_sha256"))
+        == hashlib.sha256(path.read_bytes()).hexdigest()
     )
     if not reuse:
         blob, _ = store.get(key)
@@ -89,14 +160,16 @@ def refresh(store, root, now):
         "checked_at": now.isoformat(),
         "database": str(path.resolve()),
         "database_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "source_database_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "downloaded": not reuse,
         "manifest": manifest,
     }
+    result = supplement(store, root, result, previous)
     # Old cache and pointer remain usable if downloading or validating failed.
     private_write(metadata, (encode(result) + "\n").encode())
     link = root / "analysis.sqlite.next"
     link.unlink(missing_ok=True)
-    link.symlink_to(path.relative_to(root))
+    link.symlink_to(Path(result["database"]).relative_to(root))
     link.replace(root / "analysis.sqlite")
     return result
 
@@ -153,6 +226,11 @@ def daily_rows(db, start, end):
             for kind, (_, fetched) in data.items()
             if timestamp(fetched) is None or timestamp(fetched) < day_end
         ]
+        partial.extend(
+            kind
+            for kind, (value, _) in data.items()
+            if isinstance(value, dict) and value.get("_export_partial") and kind not in partial
+        )
         seconds = number(dto.get("sleepTimeSeconds"), minimum=1)
         score = (dto.get("sleepScores") or {}).get("overall") or {}
         row = {
@@ -174,6 +252,13 @@ def daily_rows(db, start, end):
             "collected_before_day_end": sorted(partial),
             "missing_metrics": [],
             "telemetry": {},
+            "record_sources": {
+                kind: value.get("_source", "garmin_api")
+                if isinstance(value, dict)
+                else "garmin_api"
+                for kind, (value, _) in data.items()
+            },
+            "export_coverage": daily.get("_export_coverage"),
         }
         for kind, field in (
             ("heart_rate", "heartRateValues"),
@@ -277,6 +362,12 @@ def packet(db, metadata, period, now):
         warnings.append(
             "Some personal comparisons lack enough complete observations; do not infer anomalies."
         )
+    if any("garmin_account_export" in r["record_sources"].values() for r in target + baseline):
+        warnings.append(
+            "Some records come from the historical account export. Summary-only records "
+            "do not establish continuous sensor coverage; absent telemetry is not zero. "
+            "Source-period partial flags also exclude incomplete exported days."
+        )
     return {
         "period": period,
         "timezone": str(TZ),
@@ -293,6 +384,7 @@ def packet(db, metadata, period, now):
             "snapshot": manifest["snapshot"],
             "sha256": manifest["sha256"],
             "database": metadata["database"],
+            "historical_export": metadata.get("history"),
         },
         "warnings": warnings,
         "target_days": target,
@@ -321,6 +413,8 @@ def main():
             "database": str(root / "analysis.sqlite"),
             "downloaded": metadata["downloaded"],
             "cloud_last_success_at": metadata["manifest"].get("last_success_at"),
+            "history_included": "history" in metadata,
+            "history_rebuilt": metadata.get("history_rebuilt", False),
         }
         if args.command != "refresh":
             with contextlib.closing(read_db(Path(metadata["database"]))) as db:

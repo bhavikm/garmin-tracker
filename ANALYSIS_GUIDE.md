@@ -16,8 +16,20 @@ The stable local query path is `data/local/analysis.sqlite`, a pointer to a vali
 versioned database. `data/local/current.json` holds its provenance and the latest
 successful R2 check. Historical downloaded snapshots are retained locally. Use SQLite
 read-only mode (`local_analysis.read_db`) for queries. Keep derived output separate.
-Only the manifest and referenced database snapshot are downloaded; raw FIT/ZIP files
-and Garmin authentication are not copied. Existing dated downloads are not overwritten.
+The current manifest/database and optional historical-export manifest/database are
+downloaded when changed; raw FIT/ZIP files and Garmin authentication are not copied by
+the refresh helper. Existing dated downloads are not overwritten. The combined local
+database keeps API records in preference to export records with the same kind/key.
+
+The original full export is retained locally under `data/imports/` and privately in
+R2 under `imports/`. Its independent manifest is `imports/latest.json`; it does not
+replace Render's live checkpoint. Historical JSON is queryable in `export_documents`
+with SQLite JSON functions. `export_files` indexes every archive member, including
+nested FIT files; `export_fit_summaries` contains HRV, sleep-assessment and activity-session
+messages. Detailed FIT time series remain in the original archive for on-demand decoding,
+not millions of expanded rows in every daily cache. `export_provenance` describes the
+normalized historical candidates; each active record's `_source` identifies whether
+the API or export actually supplied it.
 
 Each daily/weekly command prints the absolute path of a JSON evidence packet. Read
 that exact file, then write the narrative report beside it, using the same basename
@@ -38,6 +50,16 @@ These automations are allowed to create local reports and present them in this c
 - Responses fetched before their calendar day ended are marked partial and excluded
   from computed baseline comparisons. This conservative check also applies to sleep;
   the sleep record can be described as available but not confirmed final.
+- Export availability is not a watch-sync timestamp. Export daily summaries whose
+  `wellnessEndTimeLocal` precedes the next midnight (or is missing) are also marked
+  partial. `export_coverage` preserves source-period duration and stress minute counts;
+  those minute counts are not directly comparable to API telemetry sample counts.
+  Historical summary-only records have no expanded telemetry, not zero sensor wear.
+- Export HRV dates are inferred only when a FIT summary follows a unique exported sleep
+  end by at most six hours. This mapping matched all seven non-missing overlapping API
+  nights checked during import. Ambiguous/unmatched summaries remain queryable in
+  `export_fit_summaries` but do not contribute to daily comparisons. Do not assume this
+  date inference is as authoritative as an explicit Garmin calendar date.
 - A response fetched after day-end does not prove continuous wear or all-day sensor
   coverage. Check per-day telemetry counts and missingness. Avoid anomalous comparisons
   when a day's coverage is materially lower than the reference days.
@@ -112,7 +134,7 @@ Reference sources checked 6 October 2026:
 
 ## Scheduled operation
 
-Daily: 13:00 Melbourne. Weekly: Monday 13:30 Melbourne. Both refresh before reporting.
+Daily: 13:00 Melbourne. Weekly: Sunday 19:00 Melbourne. Both refresh before reporting.
 These times follow the Render collector (12:17 AEDT / 11:17 AEST). Scheduled local
 execution requires this Mac and Codex to be available; the next successful local run
 refreshes to the latest cloud snapshot. The cloud collector is independent of the Mac.

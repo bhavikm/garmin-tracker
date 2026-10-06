@@ -26,6 +26,8 @@ class ReadStore:
         self.reads.append(key)
         if key == "state/latest.json":
             return json.dumps(self.manifest).encode(), "etag"
+        if key == "imports/latest.json":
+            return None, None
         assert key == self.manifest["snapshot"]
         return self.blob, "etag"
 
@@ -46,7 +48,13 @@ def test_refresh_reuses_valid_snapshot_and_only_reads_data(source, tmp_path):
     second = refresh(store, root, now)
     assert first["downloaded"] is True
     assert second["downloaded"] is False
-    assert store.reads == ["state/latest.json", "snapshots/test.sqlite.gz", "state/latest.json"]
+    assert store.reads == [
+        "state/latest.json",
+        "snapshots/test.sqlite.gz",
+        "imports/latest.json",
+        "state/latest.json",
+        "imports/latest.json",
+    ]
     with read_db(root / "analysis.sqlite") as db:
         assert db.execute("SELECT steps FROM daily_summary").fetchone()[0] == 6000
         with pytest.raises(sqlite3.OperationalError, match="readonly"):
