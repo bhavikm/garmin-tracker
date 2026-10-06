@@ -13,3 +13,4 @@ data/
 *.zip
 garmin_tokens.json
 .DS_Store
+.playwright-mcp/
