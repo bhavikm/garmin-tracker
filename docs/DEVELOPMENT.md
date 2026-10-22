@@ -71,11 +71,12 @@ importer, local reporting, and dashboard:
 
 ```sh
 uv run pytest -q
-uv run ruff check tracker.py setup_env.py bulk_import.py local_analysis.py dashboard.py dashboard_data.py tests
-uv run ruff format --check tracker.py setup_env.py bulk_import.py local_analysis.py dashboard.py dashboard_data.py tests
+uv run ruff check tracker.py setup_env.py bulk_import.py local_analysis.py dashboard.py dashboard_data.py dashboard_metrics.py dashboard_detail.py tests
+uv run ruff format --check tracker.py setup_env.py bulk_import.py local_analysis.py dashboard.py dashboard_data.py dashboard_metrics.py dashboard_detail.py tests
 node --check dashboard_static/app.js
 node --check dashboard_static/summary.js
-node --test tests/dashboard_summary.test.cjs
+node --check dashboard_static/insights.js
+node --test tests/dashboard_summary.test.cjs tests/dashboard_insights.test.cjs
 ```
 
 Node is only a development prerequisite for the JavaScript checks; there is no
@@ -87,6 +88,8 @@ For UI changes, also check the real dashboard at desktop and narrow widths:
 overview tiles, opening/closing metric detail, date/grouping controls, filters,
 relationship charts, activities, reload behavior, and refresh failure states.
 Keep screenshots containing health data under ignored `data/`.
+Pytest discovery is restricted to `tests/` so private analysis dependency caches
+under `data/` do not contribute third-party test suites.
 
 ### Test map
 
@@ -98,6 +101,8 @@ Keep screenshots containing health data under ignored `data/`.
 | [`test_dashboard_data.py`](../tests/test_dashboard_data.py) | Safe read-only projection, units, provenance, calendar gaps, observed zeros, and activity-list coverage. |
 | [`test_dashboard_server.py`](../tests/test_dashboard_server.py) | Asset/API access, Host/Origin restrictions, refresh header, cache failure behavior, and process health. |
 | [`dashboard_summary.test.cjs`](../tests/dashboard_summary.test.cjs) | Yesterday and 7/28-day windows, daylight-saving/leap dates, partial/missing/zero handling, activity deduplication, observed coverage, and input immutability. |
+| [`test_dashboard_metrics.py`](../tests/test_dashboard_metrics.py) | Recorded local clock time, active swim pace, ambiguous matches, and bounded hourly cache provenance/source preservation. |
+| [`dashboard_insights.test.cjs`](../tests/dashboard_insights.test.cjs) | Median/seasonal comparisons, coverage suppression, persistent changes, sleep regularity, incomplete intensity weeks, and exact calendar lags. |
 
 Tests use synthetic records and simulated services. Passing them is local proof;
 GitHub publication, cloud bootstrap/deployment, and successful live scheduled
@@ -114,6 +119,9 @@ execution must each be verified and reported separately.
   source, and partial coverage distinct.
 - **Dashboard summaries:** adjust `summary.js` with calculation tests. A new metric
   also needs its API projection/metadata and browser presentation reviewed.
+- **Dashboard insights:** `dashboard_metrics.py` projects additional source metrics;
+  `dashboard_detail.py` prepares the on-demand hourly cache; `insights.js` contains
+  pure comparison, coverage, lag, sleep and weekly-intensity calculations.
 - **Dashboard interaction or appearance:** use `app.js`, `index.html`, and
   `style.css`; maintain the asset allowlist in `dashboard.py` if adding files.
 

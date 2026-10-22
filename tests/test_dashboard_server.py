@@ -16,6 +16,10 @@ class FakeState:
 
     def __init__(self):
         self.refreshes = 0
+        self.hourly_preparations = 0
+
+    def prepare_hourly(self):
+        self.hourly_preparations += 1
 
     def payload(self):
         return {"days": [{"day": "2026-10-01", "steps": None}]}
@@ -56,7 +60,7 @@ def test_html_assets_resolve_with_browser_mime_types(server):
     status, _, html = request(server, "GET", "/")
     assert status == 200
     assets = re.findall(rb'(?:src|href)="([^\"]+\.(?:js|css))"', html)
-    assert len(assets) == 3
+    assert len(assets) == 4
     for asset in assets:
         path = asset.decode()
         status, headers, _ = request(server, "GET", path)
@@ -77,7 +81,24 @@ def test_html_assets_resolve_with_browser_mime_types(server):
 def test_external_origins_cannot_read_or_refresh(server, headers):
     assert request(server, "GET", "/api/data", headers)[0] == 403
     assert request(server, "POST", "/api/refresh", headers)[0] == 403
+    assert request(server, "POST", "/api/hourly", headers)[0] == 403
     assert server.state.refreshes == 0
+    assert server.state.hourly_preparations == 0
+
+
+def test_hourly_preparation_requires_local_request_header(server, monkeypatch):
+    assert request(server, "POST", "/api/hourly")[0] == 403
+    headers = {"X-Dashboard-Request": "1"}
+    assert request(server, "POST", "/api/hourly", headers)[0] == 200
+    assert server.state.hourly_preparations == 1
+
+    def fail():
+        raise ValueError("private archive path")
+
+    monkeypatch.setattr(server.state, "prepare_hourly", fail)
+    status, _, body = request(server, "POST", "/api/hourly", headers)
+    assert status == 503
+    assert b"private archive path" not in body
 
 
 def test_refresh_needs_custom_header(server):

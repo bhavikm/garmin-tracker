@@ -176,7 +176,9 @@
   function average(rows, days, key) {
     const values = days
       .map((day) => rows.get(day))
-      .filter((row) => !isPartial(row, key))
+      .filter(
+        (row) => !isPartial(row, key) && row?.quality?.[key] !== "limited",
+      )
       .map((row) => metricValue(row, key))
       .filter((value) => value !== null);
     return {
@@ -229,5 +231,54 @@
     });
   }
 
-  return Object.freeze({ ACTIVITY_METRICS, buildOverview, activityDays });
+  function currentCloudSnapshot(payload, servedAt) {
+    if (payload.delivery?.mode !== "cloud") return payload;
+    const now = new Date(servedAt);
+    if (!servedAt || !Number.isFinite(now.getTime()))
+      throw new Error("Missing dashboard server time. Reload the page.");
+    const fresh = payload.freshness || {};
+    const last = Date.parse(fresh.cloud_last_success_at || "");
+    const published = Date.parse(payload.delivery.published_at || "");
+    const age = Number.isFinite(last)
+      ? Math.max(0, (now - last) / 3600000)
+      : null;
+    const publicationAge = Number.isFinite(published)
+      ? Math.max(0, (now - published) / 3600000)
+      : null;
+    const collectionWarning =
+      "No successful cloud collection within 36 hours; cached data may be stale.";
+    const warnings = (payload.warnings || []).filter(
+      (w) => w !== collectionWarning,
+    );
+    if (age === null || age > 36) warnings.push(collectionWarning);
+    if (publicationAge === null || publicationAge > 36)
+      warnings.push(
+        "Dashboard publication is overdue; displayed data may be behind the archive.",
+      );
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: payload.timezone || "Australia/Melbourne",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(now);
+    const part = (type) => parts.find((p) => p.type === type).value;
+    return {
+      ...payload,
+      today: `${part("year")}-${part("month")}-${part("day")}`,
+      freshness: {
+        ...fresh,
+        cloud_success_age_hours: age,
+        stale: age === null || age > 36,
+        publication_stale: publicationAge === null || publicationAge > 36,
+      },
+      warnings,
+    };
+  }
+
+  return Object.freeze({
+    ACTIVITY_METRICS,
+    buildOverview,
+    activityDays,
+    currentCloudSnapshot,
+  });
 });

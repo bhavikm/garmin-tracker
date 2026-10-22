@@ -7,6 +7,7 @@
     <title>Garmin Archive</title>
     <link rel="stylesheet" href="/style.css" />
     <script src="/summary.js" defer></script>
+    <script src="/insights.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
@@ -19,7 +20,9 @@
           ><span>Garmin <strong>Archive</strong></span></a
         >
         <div class="header-actions">
-          <span class="privacy"><span class="status-dot"></span>Local</span
+          <span class="privacy"
+            ><span class="status-dot"></span
+            ><span id="privacy-label">Local</span></span
           ><button
             type="button"
             class="button button-secondary refresh-button"
@@ -66,6 +69,14 @@
             >
               Activities <span id="activity-count" class="tab-count">0</span>
             </button>
+            <button
+              type="button"
+              class="tab"
+              data-tab="coverage"
+              aria-pressed="false"
+            >
+              Coverage
+            </button>
           </nav>
           <section id="overview-view" class="view" aria-label="Overview">
             <div class="snapshot-toolbar">
@@ -76,6 +87,96 @@
               <p id="snapshot-note" class="small-note"></p>
             </div>
             <div id="metric-grid" class="metric-grid"></div>
+            <details class="more-metrics">
+              <summary>
+                More metrics <span>Sleep timing, intensity & stress</span>
+              </summary>
+              <div id="extra-metric-grid" class="metric-grid"></div>
+            </details>
+            <section class="panel changes-panel">
+              <div class="panel-heading">
+                <div>
+                  <h2>What changed?</h2>
+                  <p id="changes-period"></p>
+                </div>
+                <label class="compact-label"
+                  >Compare with<select id="changes-comparison">
+                    <option value="year">Same dates last year</option>
+                    <option value="seasonal">Prior 3 seasonal windows</option>
+                    <option value="previous">Previous 28 days</option>
+                  </select></label
+                >
+              </div>
+              <div id="changes-cards" class="changes-grid"></div>
+              <details class="method-note">
+                <summary>How changes are selected</summary>
+                <p>
+                  Up to three descriptive changes across sleep duration, steps,
+                  resting heart rate, HRV and stress. Both periods need at least
+                  70% usable days. A shift must persist in at least three of
+                  four weekly blocks (five usable days per block). Display
+                  thresholds: 15 minutes of sleep, 1,000 steps, 2 bpm, 2 ms or 3
+                  stress points; these are display rules, not clinical cutoffs
+                  or statistical significance tests. Partial days and days
+                  flagged for limited coverage are excluded. Unknown wear is
+                  disclosed in detail. Select a change to inspect its evidence.
+                </p>
+              </details>
+            </section>
+            <div class="habits-grid">
+              <section class="panel habits-panel">
+                <div class="panel-heading">
+                  <div>
+                    <h3>Sleep habits</h3>
+                    <p>28 days ending yesterday</p>
+                  </div>
+                  <label class="compact-label"
+                    >Reference<select id="sleep-reference">
+                      <option value="7">7 hours</option>
+                      <option value="7.5">7½ hours</option>
+                      <option value="8">8 hours</option>
+                    </select></label
+                  >
+                </div>
+                <div id="sleep-habits" class="compact-stats"></div>
+                <p class="insight-note">
+                  Timing uses recorded local time. Regularity is the middle 50%
+                  spread of bedtimes; a smaller spread means more consistent
+                  timing. The duration reference is adjustable, not an estimate
+                  of your sleep need.
+                </p>
+              </section>
+              <section class="panel habits-panel">
+                <div class="panel-heading">
+                  <div>
+                    <h3>Weekly intensity</h3>
+                    <p>Last four completed Monday–Sunday weeks</p>
+                  </div>
+                </div>
+                <div id="weekly-intensity"></div>
+                <p class="insight-note">
+                  Weighted minutes = moderate + 2 × vigorous. Incomplete weeks
+                  show observed totals only; no extrapolation. Garmin
+                  classification can vary by device and activity.
+                </p>
+              </section>
+              <section class="panel habits-panel">
+                <div class="panel-heading">
+                  <div>
+                    <h3>Estimated VO₂ max</h3>
+                    <p>Dated estimates only</p>
+                  </div>
+                </div>
+                <div id="fitness-summary"></div>
+                <button type="button" id="fitness-detail" class="text-button">
+                  View update history ↗
+                </button>
+                <p class="insight-note">
+                  Garmin fitness estimates are activity-dependent. Dates between
+                  updates remain empty.
+                </p>
+              </section>
+            </div>
             <section
               id="detail-panel"
               class="detail-panel"
@@ -171,6 +272,25 @@
                 </section>
               </div>
               <div id="summary-cards" class="summary-grid"></div>
+              <section class="panel comparison-panel">
+                <div class="panel-heading">
+                  <div>
+                    <h3>Personal comparison</h3>
+                    <p>Medians and observed middle 50% ranges</p>
+                  </div>
+                  <label class="compact-label"
+                    >Reference period<select id="comparison-mode">
+                      <option value="previous">Previous equal period</option>
+                      <option value="year">Same dates last year</option>
+                      <option value="seasonal">Prior 3 seasonal windows</option>
+                    </select></label
+                  >
+                </div>
+                <div id="comparison-summary" class="compact-stats"></div>
+                <p id="comparison-note" class="insight-note"></p>
+                <div id="comparison-windows" class="comparison-windows"></div>
+                <p id="method-changes" class="insight-note"></p>
+              </section>
               <section class="panel trend-panel">
                 <div class="panel-heading">
                   <div>
@@ -268,7 +388,7 @@
             <div class="section-toolbar">
               <h2>Explore relationships</h2>
               <span class="small-note"
-                >Same-day patterns across your metrics</span
+                >Same-day and consecutive-day patterns</span
               >
             </div>
             <div id="explore-controls" class="controls-host"></div>
@@ -277,12 +397,28 @@
                 <div class="panel-heading">
                   <div>
                     <h3>Metric comparison</h3>
-                    <p>Each point is a day with both values available.</p>
+                    <p id="relationship-description">
+                      Each point pairs two observed values.
+                    </p>
                   </div>
                 </div>
                 <div class="axis-controls">
                   <label>Horizontal axis<select id="x-metric"></select></label
                   ><label>Vertical axis<select id="y-metric"></select></label>
+                  <label
+                    >Horizontal metric occurs<select id="relationship-lag">
+                      <option value="0">Same day</option>
+                      <option value="1">1 day earlier</option>
+                      <option value="2">2 days earlier</option>
+                      <option value="7">7 days earlier</option>
+                    </select></label
+                  >
+                  <label
+                    >Seasonal context<select id="relationship-adjust">
+                      <option value="none">Raw observations</option>
+                      <option value="month">Subtract each month's mean</option>
+                    </select></label
+                  >
                 </div>
                 <div
                   id="scatter-chart"
@@ -314,6 +450,34 @@
                 </p>
               </section>
             </div>
+            <section class="panel hourly-panel">
+              <div class="panel-heading">
+                <div>
+                  <h3>Stress through the day</h3>
+                  <p id="hourly-scope"></p>
+                </div>
+                <button
+                  type="button"
+                  id="prepare-hourly"
+                  class="button button-secondary button-small"
+                >
+                  Prepare local hourly history
+                </button>
+              </div>
+              <div
+                id="hourly-chart"
+                class="hourly-chart"
+                role="figure"
+                aria-label="Stress by recorded local hour"
+              ></div>
+              <p id="hourly-status" class="insight-note" role="status"></p>
+              <p class="insight-note">
+                Median of each day's hourly median, with at least 20 valid
+                samples per day-hour and three days per displayed hour. Includes
+                sleep hours; it is not an awake-only stress curve. Partial days
+                are excluded. Each day has equal weight.
+              </p>
+            </section>
             <p class="explain-panel">
               Associations are descriptive, not evidence of cause and effect.
               Missing and partial observations can change the picture.
@@ -332,6 +496,12 @@
                 >Activity type<select id="sport-filter">
                   <option value="all">All activities</option>
                 </select></label
+              ><label
+                >Pool length<select id="pool-filter">
+                  <option value="all">All pool lengths</option>
+                  <option value="25">25 m pools</option>
+                  <option value="50">50 m pools</option>
+                </select></label
               ><label class="search-label"
                 >Search<input
                   type="search"
@@ -343,6 +513,21 @@
               id="activity-summary"
               class="summary-grid activity-summary"
             ></div>
+            <section id="swim-panel" class="panel swim-panel" hidden>
+              <div class="panel-heading">
+                <div>
+                  <h3>Pool swimming</h3>
+                  <p id="swim-note"></p>
+                </div>
+              </div>
+              <div id="swim-summary" class="compact-stats"></div>
+              <p class="insight-note">
+                Active pace uses FIT active time and distance. Elapsed minus
+                active includes pauses and rests. Compare similar distances and
+                pool lengths; SWOLF is not comparable across different pool
+                lengths.
+              </p>
+            </section>
             <section class="panel">
               <div class="panel-heading">
                 <div>
@@ -357,7 +542,7 @@
                       <th scope="col">Date / activity</th>
                       <th scope="col">Type</th>
                       <th scope="col">Distance</th>
-                      <th scope="col">Duration</th>
+                      <th scope="col">Recorded duration</th>
                       <th scope="col">Average HR</th>
                       <th scope="col">Source</th>
                     </tr>
@@ -366,6 +551,50 @@
                 </table>
               </div>
               <div id="activities-pagination" class="pagination"></div>
+            </section>
+          </section>
+          <section id="coverage-view" class="view" aria-label="Coverage" hidden>
+            <div class="section-toolbar">
+              <h2>Data coverage</h2>
+              <label class="compact-label"
+                >Metric<select id="coverage-metric"></select
+              ></label>
+            </div>
+            <div id="coverage-controls" class="controls-host"></div>
+            <section class="panel coverage-panel">
+              <div id="coverage-legend" class="coverage-legend"></div>
+              <p id="coverage-note" class="insight-note"></p>
+              <div id="coverage-calendar" class="coverage-calendar"></div>
+              <div class="pagination">
+                <span id="coverage-page-label"></span>
+                <div class="pagination-controls">
+                  <button
+                    type="button"
+                    id="coverage-previous"
+                    class="icon-button"
+                    aria-label="Earlier coverage months"
+                  >
+                    ←</button
+                  ><button
+                    type="button"
+                    id="coverage-next"
+                    class="icon-button"
+                    aria-label="Later coverage months"
+                  >
+                    →
+                  </button>
+                </div>
+              </div>
+              <p class="insight-note">
+                Observed means a value is stored and the available coverage
+                check passed; it does not prove continuous wear. Limited
+                coverage flags export days with over 240 off-wrist minutes or
+                fewer than 600 valid stress minutes, or an explicitly
+                unconfirmed/off-wrist sleep record. These are conservative data
+                filters, not health thresholds. Unknown wear remains usable but
+                is counted separately. Calendar states stay visible regardless
+                of the partial-day toggle.
+              </p>
             </section>
           </section>
           <details class="archive-details">

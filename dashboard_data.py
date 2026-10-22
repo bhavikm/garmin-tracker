@@ -5,6 +5,14 @@ import json
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from dashboard_metrics import (
+    EXTRA_METRICS,
+    api_hourly,
+    enrich_rows,
+    fitness_updates,
+    session_index,
+    swim_detail,
+)
 from local_analysis import METRICS, TZ, daily_rows, number, read_db, timestamp
 
 METRIC_DEFINITIONS = (
@@ -18,7 +26,7 @@ METRIC_DEFINITIONS = (
     ("body_battery_low", "Body Battery low", "score", "Recovery", 0, "daily"),
     ("waking_respiration", "Waking respiration", "br/min", "Respiration", 1, "respiration"),
     ("sleep_respiration", "Sleep respiration", "br/min", "Respiration", 1, "respiration"),
-)
+) + EXTRA_METRICS
 # Only streams used by the dashboard can establish its daily health date range.
 HEALTH_KINDS = ("daily", "sleep", "hrv", "respiration", "heart_rate", "stress", "activity_list")
 
@@ -52,6 +60,7 @@ def _text(value):
 
 def _activities(db):
     activities = []
+    sessions = session_index(db)
     for key, text in db.execute("SELECT record_key,payload FROM records WHERE kind='activity'"):
         value = json.loads(text)
         if not isinstance(value, dict):
@@ -72,6 +81,7 @@ def _activities(db):
                 "duration_minutes": duration / 60 if duration is not None else None,
                 "average_hr_bpm": number(value.get("averageHR"), minimum=1),
                 "source": _source(value.get("_source")),
+                "swim": swim_detail(value, sessions),
             }
         )
     return sorted(activities, key=lambda row: (row["day"], row["id"]), reverse=True)
@@ -102,8 +112,11 @@ def build_payload(metadata, now=None):
         }
         activities = _activities(db)
         dates.update(date.fromisoformat(row["day"]) for row in activities)
+        dates.update(date.fromisoformat(row["day"]) for row in fitness_updates(db))
         start, end = (min(dates), max(dates)) if dates else (None, None)
         rows = daily_rows(db, start, end) if dates else []
+        fitness, changes = enrich_rows(db, rows)
+        hourly = api_hourly(db)
 
     days = []
     for row in rows:
@@ -112,18 +125,43 @@ def build_payload(metadata, now=None):
         days.append(
             {
                 "day": row["day"],
-                **{key: row[key] for key in METRICS},
+                **{metric["key"]: row[metric["key"]] for metric in definitions},
                 "partial_metrics": [
                     metric["key"]
                     for metric in definitions
-                    if metric["source_kind"] in partial and row[metric["key"]] is not None
+                    if row.get("metric_source_kinds", {}).get(metric["key"], metric["source_kind"])
+                    in partial
+                    and row[metric["key"]] is not None
                 ],
                 "sources": {
-                    metric["key"]: _source(row["record_sources"].get(metric["source_kind"]))
+                    metric["key"]: _source(
+                        row["record_sources"].get(
+                            row.get("metric_source_kinds", {}).get(
+                                metric["key"], metric["source_kind"]
+                            )
+                        )
+                    )
                     for metric in definitions
                     if row[metric["key"]] is not None
                 },
                 "telemetry": row["telemetry"],
+                "wear": row["wear"],
+                "sleep_quality": row["sleep_quality"],
+                "methods": row["methods"],
+                "quality": {
+                    metric["key"]: (
+                        row["wear"]["state"]
+                        if metric["source_kind"] == "daily"
+                        else row["sleep_quality"]
+                        if row.get("metric_source_kinds", {}).get(
+                            metric["key"], metric["source_kind"]
+                        )
+                        in {"sleep", "hrv"}
+                        else "unknown"
+                    )
+                    for metric in definitions
+                    if row[metric["key"]] is not None
+                },
                 "watch_sync_at": sync.isoformat() if sync else None,
                 "activity_list_fetched": row["activity_list_fetched"]
                 and row["activity_count"] is not None,
@@ -178,6 +216,9 @@ def build_payload(metadata, now=None):
         "metrics": definitions,
         "days": days,
         "activities": activities,
+        "fitness": [{"day": r["day"], "value": r["value"], "source": r["source"]} for r in fitness],
+        "method_changes": changes,
+        "hourly": hourly,
         "freshness": {
             "checked_at": checked.isoformat() if checked else None,
             "cloud_last_success_at": last_success.isoformat() if last_success else None,

@@ -11,6 +11,7 @@ Garmin read/download methods. Its account token can have broader permissions.
 | [Repository architecture](docs/ARCHITECTURE.md) | Stack, component map, data flow, storage, and repository organization. |
 | [Development guide](docs/DEVELOPMENT.md) | Setup, command effects, tests, change locations, and dependency management. |
 | [Local dashboard](DASHBOARD.md) | Starting the dashboard, tiles, period views, filters, and coverage. |
+| [Cloud dashboard](docs/CLOUD_DASHBOARD.md) | Private Cloudflare viewer, scheduled snapshot publication, and deployment runbook. |
 | [Analysis guide](ANALYSIS_GUIDE.md) | Daily/weekly report workflow, freshness, metric interpretation, and evidence rules. |
 | [Agent instructions](AGENTS.md) | Development, private-data, and deployment constraints. |
 

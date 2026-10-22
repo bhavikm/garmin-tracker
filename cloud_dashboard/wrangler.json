@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "garmin-dashboard",
+  "main": "worker.js",
+  "compatibility_date": "2026-10-22",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "../dashboard_static",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "r2_buckets": [{ "binding": "ARCHIVE", "bucket_name": "garmin-tracker" }],
+  "vars": {
+    "ACCESS_ISSUER": "",
+    "ACCESS_AUD": "",
+    "ALLOWED_EMAIL": ""
+  },
+  "observability": { "enabled": false }
+}

@@ -1,5 +1,9 @@
 # Local dashboard
 
+The prepared cloud-hosting adapter is described in
+[Private cloud dashboard](docs/CLOUD_DASHBOARD.md). It serves the same charts and
+calculated insights from scheduled snapshots; Codex reports stay local.
+
 From this project directory:
 
 ```sh
@@ -42,6 +46,23 @@ prove freshness, cloud success, or archive availability.
 - Slice daily metrics by weekday/weekend, API/export source, and partial-day inclusion.
 - Explore paired metrics on a scatter chart and compare weekday patterns.
 - Browse recorded activities by date and sport.
+- Expand **More metrics** for bedtime, wake time, moderate/vigorous/weighted
+  intensity, awake stress and sleep stress. Historical sleep respiration also uses
+  the exported sleep summary when a separate respiration record is absent.
+  Awake stress comes from historical export summaries; newer API days can be missing.
+- **Sleep habits** shows the last 28 days' timing, bedtime spread (interquartile
+  range) and nights below an adjustable duration reference. Sleep times use recorded
+  local timestamps or the source's recorded UTC offset; unknown offsets stay missing.
+- **Weekly intensity** shows the last four completed Monday–Sunday weeks, with
+  moderate + twice vigorous minutes. Incomplete totals are labelled and never scaled up.
+- **Estimated VO₂ max** shows the latest dated estimate and opens its sparse history.
+  A later API response repeating an old estimate does not create a new update.
+- **What changed?** offers up to three persistent, adequately covered changes and
+  opens their evidence in metric detail. It is a descriptive display, not a health
+  score, significance test, or illness detector. Its rules are visible in the panel.
+- **Coverage** shows per-metric observed, wear-unknown, limited, partial, missing,
+  and source-filtered days. Select a date to inspect it. Longer ranges are paginated
+  in twelve-month groups without losing the selected date range.
 
 Day, Week, Month, and Year select rolling 1-, 7-, 30-, and 365-day windows ending
 on the selected date. The initial detail Week view ends yesterday. All spans the stored
@@ -51,14 +72,15 @@ overview tile windows. View preferences survive a reload; metric detail starts c
 Expand **Daily records** and use **Export CSV** to download metric values with source and coverage
 columns; excluded and missing observations have blank value cells.
 
-Tile averages exclude partial observations. Yesterday's value and sparkline retain
+Tile averages exclude partial and known limited-coverage observations. Yesterday's value and sparkline retain
 partial observations with an amber marker. A zero activity day requires an observed,
 empty API activity list. Days with no activity coverage stay missing. Nonempty daily
 distance/duration totals require all included activities to have that measurement;
 an incomplete set is not silently summed. Activity averages use observed days with
 explicit counts and do not imply a complete exercise history.
 
-All dates use Australia/Melbourne. Sleep stays on Garmin's recorded calendar date.
+Dashboard date navigation uses Australia/Melbourne. Sleep stays on Garmin's recorded
+calendar date; displayed sleep times and hourly stress use recorded local clock time.
 Missing measurements stay missing, and a real zero remains zero. Detail charts exclude
 partial records by default, separately for each metric's source. A response collected
 after midnight still does not prove continuous wear. Metric summaries and grouped
@@ -75,6 +97,48 @@ The freshness panel distinguishes the last successful cloud collection from the
 last R2 cache check. A collection older than 36 hours is flagged as stale. Refreshing
 the cache cannot make old watch measurements current.
 
+## Comparisons and detailed exploration
+
+Metric detail compares medians with the previous equal period, the same dates last
+year, or up to three prior seasonal windows. It shows observation counts, exact
+reference dates, and the middle 50% observed range (not a confidence interval).
+Target coverage must be at least 70% and five days, or all days for shorter slices.
+Each reference needs at least seven observations and 70% coverage. Seasonal mode
+needs two eligible years and gives their medians equal weight. Overlapping periods
+and known Body Battery version / respiration precision changes suppress the delta.
+Partial and limited-coverage values are excluded regardless of the chart's toggle.
+Wear-unknown values remain included and counted explicitly.
+
+The coverage filter flags an export daily record with more than 240 off-wrist
+minutes or fewer than 600 valid stress minutes (when both counters are available),
+and sleep explicitly marked unconfirmed/off-wrist. These are conservative display
+rules, not medical thresholds. Missing telemetry alone never proves limited wear.
+The chart and daily detail still expose the stored observations.
+
+Explore pairs the horizontal metric with the vertical metric on the same date or
+1, 2 or 7 calendar days later. The selected range/weekday applies to the outcome
+(vertical axis); earlier exposure values may precede the selected range. Gaps are
+never bridged. Spearman rank correlation requires at least 30 pairs. Optional monthly
+centering subtracts each outcome calendar month's means from both metrics, requiring
+five pairs in a month. It reduces monthly drift, not all confounding; repeated daily
+measurements and overlapping Garmin score inputs do not establish causation.
+
+**Stress through the day** can prepare a private derived cache on demand using the
+original local export. It examines at most 1,000 indexed monitoring FIT files ordered
+by filename sequence; actual available dates and decode failures are disclosed. It
+does not imply full archive coverage. The cache is keyed by archive checksum and
+contains day/hour medians, counts and source/partial flags, not raw traces. Each
+day-hour needs 20 distinct valid samples; each displayed hour needs three days.
+Daily medians have equal weight and partial export periods remain excluded. API
+hours take precedence when both sources supply the same day-hour. Hours include
+sleep; they are not an awake-only profile. Cached files live under `data/local/dashboard/`.
+
+Pool swimming details match a unique FIT session by UTC start time and swim type.
+Active time, timer time, elapsed time, rest/pauses, active pace per 100 m, pool length,
+and SWOLF remain separate. Pool filters and summaries avoid comparing mixed pool
+lengths; session distances can still differ. Missing or ambiguous FIT matches stay
+unavailable. No local notes or experiment journal is included.
+
 ## Privacy and development
 
 Static assets and chart code are served locally. No analytics, external fonts,
@@ -84,7 +148,8 @@ data and any health screenshots private and under ignored `data/` when saving th
 in this project. Do not commit them.
 
 The server serves only named dashboard assets and API routes. It checks Host and
-Origin, rejects cross-site requests, and requires a custom header for refreshes.
+Origin, rejects cross-site requests, and requires a custom header for refreshes and
+local hourly-cache preparation (`POST /api/hourly`).
 This is a personal local tool; it has no multi-user authentication and should not
 be exposed through a proxy, tunnel, or LAN bind.
 

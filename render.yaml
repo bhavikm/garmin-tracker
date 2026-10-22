@@ -8,7 +8,7 @@ services:
     schedule: "17 1 * * *"
     # 12:17 pm Melbourne during AEDT, 11:17 am during AEST.
     buildCommand: pip install --require-hashes -r requirements.txt
-    startCommand: python tracker.py cloud-sync
+    startCommand: python cloud_sync.py
     autoDeployTrigger: "off"
     envVars:
       - key: PYTHON_VERSION

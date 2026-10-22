@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from dashboard_data import build_payload
+from dashboard_data import METRIC_DEFINITIONS, build_payload
 from local_analysis import METRICS
 
 NOW = datetime(2026, 10, 5, 15, tzinfo=UTC)  # Already 6 October in Melbourne (AEDT).
@@ -51,6 +51,82 @@ def test_calendar_gaps_and_melbourne_today(cache):
     assert gap["partial_metrics"] == []
     assert gap["sources"] == {}
     assert payload["days"][2]["sleep_hours"] == 7.5
+
+
+def test_extra_metrics_preserve_zeros_and_sleep_respiration_provenance(cache):
+    add, metadata = cache
+    add(
+        "daily",
+        "2026-10-05",
+        {
+            "moderateIntensityMinutes": 0,
+            "vigorousIntensityMinutes": 12,
+            "_source": "garmin_account_export",
+            "_export_coverage": {"stress_valid_minutes": 800, "stress_off_wrist_minutes": 250},
+            "allDayStress": {"aggregatorList": [{"type": "AWAKE", "averageStressLevel": 0}]},
+        },
+    )
+    add(
+        "sleep",
+        "2026-10-05",
+        {
+            "_source": "garmin_account_export",
+            "_export_partial": True,
+            "dailySleepDTO": {
+                "averageRespiration": 14.7,
+                "avgSleepStress": 0,
+                "sleepStartTimestampLocal": "2026-10-05T00:30:00",
+                "sleepEndTimestampLocal": "2026-10-05T07:20:00",
+            },
+        },
+    )
+    row = build_payload(metadata, NOW)["days"][0]
+    assert row["moderate_minutes"] == row["awake_stress"] == row["sleep_stress"] == 0
+    assert row["intensity_minutes"] == 24
+    assert row["bedtime_hour"] == 24.5
+    assert row["wake_hour"] == pytest.approx(7 + 1 / 3)
+    assert row["sleep_respiration"] == 14.7
+    assert row["sources"]["sleep_respiration"] == "export"
+    assert "sleep_respiration" in row["partial_metrics"]
+    assert row["quality"]["awake_stress"] == "limited"
+
+
+def test_sparse_fitness_uses_estimate_date_not_collection_date(cache):
+    add, metadata = cache
+    estimate = {"mostRecentVO2Max": {"generic": {"calendarDate": "2026-09-20", "vo2MaxValue": 40}}}
+    add("training", "2026-10-04", estimate)
+    add("training", "2026-10-05", estimate)
+    add("daily", "2026-10-05", {"totalSteps": 1, "moderateIntensityMinutes": 5})
+    payload = build_payload(metadata, NOW)
+    assert payload["range"]["start"] == "2026-09-20"
+    assert payload["fitness"] == [{"day": "2026-09-20", "value": 40, "source": "api"}]
+    assert sum(r["vo2_max"] is not None for r in payload["days"]) == 1
+    assert payload["days"][-1]["intensity_minutes"] is None
+
+
+def test_api_hourly_uses_recorded_local_offset_and_deduplicates_samples(cache):
+    add, metadata = cache
+    start = datetime(2026, 10, 4, 13, tzinfo=UTC).timestamp() * 1000
+    samples = [[start + i * 60000, i] for i in range(20)]
+    add(
+        "stress",
+        "2026-10-05",
+        {
+            "startTimestampGMT": "2026-10-04T13:00:00",
+            "startTimestampLocal": "2026-10-05T00:00:00",
+            "stressValuesArray": samples + samples + [[start + 3600000, -1]],
+        },
+    )
+    assert build_payload(metadata, NOW)["hourly"] == [
+        {
+            "day": "2026-10-05",
+            "hour": 0,
+            "value": 9.5,
+            "n": 20,
+            "source": "api",
+            "partial": False,
+        }
+    ]
 
 
 def test_partial_flags_follow_each_metric_source(cache):
@@ -156,6 +232,7 @@ def test_activities_are_normalized_once_and_extend_calendar_range(cache):
             "duration_minutes": 30,
             "average_hr_bpm": 101,
             "source": "export",
+            "swim": None,
         }
     ]
 
@@ -267,7 +344,7 @@ def test_database_is_unchanged_and_metric_contract_is_complete(cache):
     original = path.read_bytes()
     payload = build_payload(metadata, NOW)
     assert path.read_bytes() == original
-    assert [metric["key"] for metric in payload["metrics"]] == list(METRICS)
+    assert [metric["key"] for metric in payload["metrics"]] == [m[0] for m in METRIC_DEFINITIONS]
     assert all(
         set(metric) == {"key", "label", "unit", "category", "decimals", "source_kind"}
         for metric in payload["metrics"]

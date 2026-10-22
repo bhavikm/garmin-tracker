@@ -1,5 +1,10 @@
 # Repository architecture
 
+The optional [cloud dashboard adapter](CLOUD_DASHBOARD.md) runs the existing data
+projection after Render collection and serves private prepared snapshots through
+Cloudflare Access. Its deployment status must be verified separately. Local Codex
+reports continue to use their existing cache and commands.
+
 Garmin Tracker has four parts: a scheduled collector, a historical export importer,
 a local analysis cache, and a local web dashboard. They share SQLite records and
 normalization rules. The dashboard and reports consume stored data; refreshing them
@@ -64,10 +69,13 @@ does not call an LLM. Render's collector runs independently of those local sched
 | [`bulk_import.py`](../bulk_import.py) | Builds a separate history database from a full-account export. Preserves JSON and provenance, indexes FIT files, decodes selected summaries, and explicitly publishes the supplement under R2 `imports/`. |
 | [`local_analysis.py`](../local_analysis.py) | Downloads and validates cloud snapshots, merges history with API precedence, normalizes daily metrics, and prepares bounded daily/weekly report evidence. |
 | [`dashboard_data.py`](../dashboard_data.py) | Read-only projection of the analysis cache into dashboard JSON: daily metrics, activities, source/coverage flags, and freshness. Keeps raw payloads and private configuration out of responses. |
+| [`dashboard_metrics.py`](../dashboard_metrics.py) | Sleep clocks, intensity/stress, sparse dated VO₂ estimates, unique FIT swim matching, coverage and method annotations. |
+| [`dashboard_detail.py`](../dashboard_detail.py) | Bounded on-demand local FIT decoding into checksum-keyed hourly stress aggregates under `data/local/dashboard/`. |
 | [`dashboard.py`](../dashboard.py) | Local HTTP server, asset allowlist, request checks, cache refresh coordination, and dashboard API routes. |
 | [`dashboard_static/index.html`](../dashboard_static/index.html) | Page structure, controls, metric detail, relationship explorer, and activity table. |
 | [`dashboard_static/app.js`](../dashboard_static/app.js) | Browser state, filtering, SVG charts, interaction, tooltips, tables, CSV export, and view preferences. |
 | [`dashboard_static/summary.js`](../dashboard_static/summary.js) | Pure overview/activity calculations shared by the browser and Node tests. Keeps date windows, missing values, partial observations, and known-zero activity days consistent. |
+| [`dashboard_static/insights.js`](../dashboard_static/insights.js) | Pure median/seasonal comparisons, coverage rules, persistent-change display, sleep regularity, weekly intensity and calendar-lag relationships. |
 | [`dashboard_static/style.css`](../dashboard_static/style.css) | Compact dark theme and responsive layout. |
 | [`setup_env.py`](../setup_env.py) | Creates a private `.env` from the template with a generated encryption key; refuses to overwrite an existing file. |
 | [`analysis.sql`](../analysis.sql) | Example SQLite queries for archived summaries, activities, and FIT data. |
@@ -158,12 +166,17 @@ using collector, authentication, or publication commands.
 only that the local server responds. `POST /api/refresh` checks R2 again and requires
 `X-Dashboard-Request: 1`. A failed refresh retains the previous usable cache with a
 warning. The server checks Host/Origin and serves only explicitly named assets.
+`POST /api/hourly` requires the same local request header and prepares derived hourly
+history from the original local ZIP. It has no network access or source writes.
 
 The overview currently has ten health measures: steps, resting heart rate, stress,
 sleep duration, sleep score, overnight HRV, Body Battery high/low, and waking/sleep
-respiration. Three activity tiles show count, distance, and duration. More streams
-are archived than are currently normalized into dashboard tiles, including SpO2,
-training data, and detailed heart-rate records.
+respiration. Three activity tiles show count, distance, and duration. Seven additional
+daily metrics appear in an expandable grid, with dated VO₂ estimates in a separate
+panel. Sleep habits, completed intensity weeks, seasonal comparisons, a coverage
+calendar and consecutive-day exploration use the same projection. Detailed pool
+swimming and hourly stress use preserved FIT source data. More streams remain
+archived than normalized into dashboard tiles, including SpO2 and heart-rate traces.
 
 Dates use Australia/Melbourne. Missing observations stay missing; only confirmed
 empty API activity lists establish zero-activity days. Partial and source coverage

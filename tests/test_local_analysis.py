@@ -142,3 +142,29 @@ def test_partial_target_and_stale_cloud_are_explicit(source):
     assert row["collected_before_day_end"] == ["daily"]
     assert result["comparisons"]["steps"]["collected_after_day_end"]["n"] == 0
     assert any("36 hours" in warning for warning in result["warnings"])
+
+
+def test_sleep_respiration_fallback_uses_sleep_partial_status_for_reports(source):
+    for day in range(1, 10):
+        source.record(
+            "sleep",
+            f"2026-10-{day:02}",
+            {
+                "_source": "garmin_account_export",
+                "_export_partial": day in {1, 9},
+                "dailySleepDTO": {"averageRespiration": 14 if day < 9 else 16},
+            },
+        )
+    source.db.execute("UPDATE records SET fetched_at='2026-10-10T01:00:00+00:00'")
+    source.db.commit()
+    metadata = {
+        "checked_at": "2026-10-10T02:00:00+00:00",
+        "database": "test",
+        "manifest": ReadStore(source).manifest,
+    }
+    result = packet(source.db, metadata, "daily", datetime(2026, 10, 10, 2, tzinfo=UTC))
+    c = result["comparisons"]["sleep_respiration"]
+    assert c["observed"]["mean"] == 16
+    assert c["collected_after_day_end"]["n"] == 0
+    assert c["prior_28_days"]["n"] == 7
+    assert c["difference_from_baseline_median"] is None

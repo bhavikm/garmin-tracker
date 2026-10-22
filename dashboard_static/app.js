@@ -6,6 +6,7 @@
   const PAGE_SIZE = 12;
   const STORE_KEY = "garmin-archive-preferences-v2";
   const summaries = window.DashboardSummary;
+  const insights = window.DashboardInsights;
   const DEFAULTS = {
     period: "week",
     start: "",
@@ -22,6 +23,13 @@
     weekdayMetric: "steps",
     sport: "all",
     search: "",
+    comparison: "year",
+    changesComparison: "year",
+    sleepReference: "7",
+    lag: "1",
+    adjustment: "none",
+    pool: "all",
+    coverageMetric: "steps",
   };
   let state = { ...DEFAULTS };
   let archive = null;
@@ -30,6 +38,8 @@
   let detailOpen = false;
   let recordPage = 0;
   let activityPage = 0;
+  let coveragePage = 0;
+  let preparingHourly = false;
   let refreshing = false;
   let plotTips = [];
   let resizeTimer;
@@ -78,7 +88,7 @@
   const sum = (values) => values.reduce((a, b) => a + b, 0);
   const mean = (values) => (values.length ? sum(values) / values.length : null);
   const plural = (n, word) =>
-    `${number.format(n)} ${word}${n === 1 ? "" : "s"}`;
+    `${number.format(n)} ${n !== 1 && word === "activity" ? "activities" : word + (n === 1 ? "" : "s")}`;
   const allMetrics = () => [...archive.metrics, ...summaries.ACTIVITY_METRICS];
   const metric = (key = state.metric) =>
     allMetrics().find((m) => m.key === key) || archive.metrics[0];
@@ -94,20 +104,26 @@
           : m,
     );
   const unitText = (m) =>
-    ({
-      steps: "steps",
-      bpm: "bpm",
-      hours: "hrs",
-      breaths_per_minute: "br/min",
-      breaths_per_min: "br/min",
-      "breaths/min": "br/min",
-      score: "pts",
-      points: "pts",
-    })[m?.unit] ||
-    m?.unit ||
-    "";
+    m?.unit === "clock"
+      ? ""
+      : {
+          steps: "steps",
+          bpm: "bpm",
+          hours: "hrs",
+          breaths_per_minute: "br/min",
+          breaths_per_min: "br/min",
+          "breaths/min": "br/min",
+          score: "pts",
+          points: "pts",
+        }[m?.unit] ||
+        m?.unit ||
+        "";
   const formatValue = (value, m, withUnit = false) => {
     if (!isValue(value)) return "—";
+    if (m?.unit === "clock") {
+      const minutes = ((Math.round(value * 60) % 1440) + 1440) % 1440;
+      return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+    }
     const precision = Math.max(0, Math.min(3, Number(m?.decimals) || 0));
     return (
       new Intl.NumberFormat("en-AU", {
@@ -227,13 +243,19 @@
       source: ["all", "api", "export"],
       bucket: ["day", "week", "month"],
       chart: ["line", "bar"],
-      tab: ["overview", "explore", "activities"],
+      tab: ["overview", "explore", "activities", "coverage"],
+      comparison: ["previous", "year", "seasonal"],
+      changesComparison: ["previous", "year", "seasonal"],
+      sleepReference: ["7", "7.5", "8"],
+      lag: ["0", "1", "2", "7"],
+      adjustment: ["none", "month"],
+      pool: ["all", "25", "50"],
     })) {
       if (!options.includes(state[key])) state[key] = DEFAULTS[key];
     }
     if (!allMetrics().some((m) => m.key === state.metric))
       state.metric = "steps";
-    ["x", "y", "weekdayMetric"].forEach((key) => {
+    ["x", "y", "weekdayMetric", "coverageMetric"].forEach((key) => {
       if (!archive.metrics.some((m) => m.key === state[key]))
         state[key] = archive.metrics[0].key;
     });
@@ -270,6 +292,7 @@
     if (resetPages) {
       recordPage = 0;
       activityPage = 0;
+      coveragePage = 0;
     }
     savePreferences();
     render();
@@ -296,7 +319,7 @@
       .forEach((el) =>
         el.setAttribute("aria-pressed", String(el.dataset.tab === state.tab)),
       );
-    ["overview", "explore", "activities"].forEach((tab) => {
+    ["overview", "explore", "activities", "coverage"].forEach((tab) => {
       $(`${tab}-view`).hidden = state.tab !== tab;
     });
     const controlsHost = $(`${state.tab}-controls`);
@@ -315,6 +338,13 @@
       "weekday-metric": "weekdayMetric",
       "sport-filter": "sport",
       "activity-search": "search",
+      "comparison-mode": "comparison",
+      "changes-comparison": "changesComparison",
+      "sleep-reference": "sleepReference",
+      "relationship-lag": "lag",
+      "relationship-adjust": "adjustment",
+      "pool-filter": "pool",
+      "coverage-metric": "coverageMetric",
     }))
       $(id).value = state[key];
     $("partial-filter").checked = state.partial;
@@ -326,7 +356,7 @@
     $("range-label").textContent =
       state.start === state.end
         ? prettyDay(state.start)
-        : `${prettyDay(state.start, true)} – ${prettyDay(state.end)}`;
+        : rangeText(state.start, state.end);
   }
   function render() {
     if (!archive) return;
@@ -350,6 +380,7 @@
     if (state.tab === "overview") renderOverview(rows);
     if (state.tab === "explore") renderExplore(rows);
     if (state.tab === "activities") renderActivities();
+    if (state.tab === "coverage") renderCoverage(rows);
     bindPlotTooltips();
   }
   function summaryCard(label, value, note, primary = false, unit = "") {
@@ -397,45 +428,342 @@
     const anchor = addDays(archive.today, -1);
     $("snapshot-date").textContent = `Yesterday · ${prettyDay(anchor)}`;
     $("snapshot-note").textContent =
-      "Averages end yesterday · counts show observed days · select a tile for detail";
-    $("metric-grid").innerHTML = overviewEntries
-      .map((entry) => {
-        const m = entry.metric;
-        const active = detailOpen && state.metric === m.key;
-        const dailyLabel = entry.latestPartial
-          ? "Yesterday · partial"
-          : "Yesterday";
-        const average = (period, label) =>
-          `<div class="tile-average"><span class="tile-average-label">${label}</span><strong>${escapeHTML(averageFormat(period.mean, m))}</strong><span class="tile-average-count">${period.n}/${period.expected} days</span></div>`;
-        return `<button type="button" class="metric-tile${activityMetric(m.key) ? " activity-tile" : ""}" data-metric="${escapeHTML(m.key)}" aria-pressed="${active}" aria-expanded="${active}" aria-controls="detail-panel"><div class="tile-header"><p class="category">${escapeHTML(m.category)}</p><h3>${escapeHTML(m.label)}</h3></div><div class="tile-latest${entry.latestPartial ? " partial-value" : ""}"><strong>${escapeHTML(formatValue(entry.latest, m))}</strong><span class="unit">${isValue(entry.latest) ? escapeHTML(unitText(m)) : ""}</span><span class="tile-date">${dailyLabel}</span></div><div class="tile-averages">${average(entry.week, "7d avg")}${average(entry.month, "28d avg")}</div><div class="tile-sparkline">${sparkline(entry)}</div><div class="tile-footnote"><span>Last 7 days</span><span>${entry.latest === null ? "No value yesterday" : entry.latestPartial ? "Partial value" : "View detail ↗"}</span></div></button>`;
-      })
-      .join("");
-    $("metric-grid")
-      .querySelectorAll("[data-metric]")
-      .forEach((button) => {
-        button.addEventListener("click", () => {
-          state.metric = button.dataset.metric;
-          detailOpen = true;
-          update();
-          $("detail-panel").scrollIntoView({
-            behavior: window.matchMedia("(prefers-reduced-motion: reduce)")
-              .matches
-              ? "auto"
-              : "smooth",
-            block: "start",
+      "Averages end yesterday · exclude partial / limited coverage · select a tile for detail";
+    for (const id of ["metric-grid", "extra-metric-grid"]) {
+      const extra = new Set([
+        "bedtime_hour",
+        "wake_hour",
+        "moderate_minutes",
+        "vigorous_minutes",
+        "intensity_minutes",
+        "awake_stress",
+        "sleep_stress",
+      ]);
+      $(id).innerHTML = overviewEntries
+        .filter(
+          (entry) =>
+            entry.metric.key !== "vo2_max" &&
+            extra.has(entry.metric.key) === (id === "extra-metric-grid"),
+        )
+        .map((entry) => {
+          const m = entry.metric;
+          const active = detailOpen && state.metric === m.key;
+          const dailyLabel = entry.latestPartial
+            ? "Yesterday · partial"
+            : "Yesterday";
+          const average = (period, label) =>
+            `<div class="tile-average"><span class="tile-average-label">${label}</span><strong>${escapeHTML(averageFormat(period.mean, m))}</strong><span class="tile-average-count">${period.n}/${period.expected} days</span></div>`;
+          return `<button type="button" class="metric-tile${activityMetric(m.key) ? " activity-tile" : ""}" data-metric="${escapeHTML(m.key)}" aria-pressed="${active}" aria-expanded="${active}" aria-controls="detail-panel"><div class="tile-header"><p class="category">${escapeHTML(m.category)}</p><h3>${escapeHTML(m.label)}</h3></div><div class="tile-latest${entry.latestPartial ? " partial-value" : ""}"><strong>${escapeHTML(formatValue(entry.latest, m))}</strong><span class="unit">${isValue(entry.latest) ? escapeHTML(unitText(m)) : ""}</span><span class="tile-date">${dailyLabel}</span></div><div class="tile-averages">${average(entry.week, "7d avg")}${average(entry.month, "28d avg")}</div><div class="tile-sparkline">${sparkline(entry)}</div><div class="tile-footnote"><span>Last 7 days</span><span>${entry.latest === null ? "No value yesterday" : entry.latestPartial ? "Partial value" : "View detail ↗"}</span></div></button>`;
+        })
+        .join("");
+      $(id)
+        .querySelectorAll("[data-metric]")
+        .forEach((button) => {
+          button.addEventListener("click", () => {
+            state.metric = button.dataset.metric;
+            detailOpen = true;
+            update();
+            $("detail-panel").scrollIntoView({
+              behavior: window.matchMedia("(prefers-reduced-motion: reduce)")
+                .matches
+                ? "auto"
+                : "smooth",
+              block: "start",
+            });
           });
         });
-      });
+    }
+  }
+  const analysisOptions = () => ({
+    source: state.source,
+    weekday: state.weekday,
+  });
+  const rangeText = (a, b) =>
+    `${prettyDay(a, a.slice(0, 4) === b.slice(0, 4))} – ${prettyDay(b)}`;
+  function compactStat(label, value, note = "") {
+    return `<div class="compact-stat"><span>${escapeHTML(label)}</span><strong>${escapeHTML(value)}</strong><small>${escapeHTML(note)}</small></div>`;
+  }
+  function difference(value, m) {
+    if (!isValue(value)) return "—";
+    if (m.unit === "clock")
+      return `${Math.abs(Math.round(value * 60))} min ${value < 0 ? "earlier" : "later"}`;
+    return `${value > 0 ? "+" : ""}${formatValue(value, m, true)}`;
+  }
+  function openMetric(key, start, end) {
+    state.metric = key;
+    state.tab = "overview";
+    if (start && end) {
+      state.start = start;
+      state.end = end;
+      state.period = "custom";
+    }
+    detailOpen = true;
+    update();
+    $("detail-panel").scrollIntoView({ block: "start", behavior: "auto" });
+    $("metric-select").focus({ preventScroll: true });
+  }
+  function renderInsightsOverview() {
+    const end = addDays(archive.today, -1),
+      start = addDays(end, -27);
+    const rows = archive.days.filter((r) => r.day >= start && r.day <= end);
+    $("changes-period").textContent =
+      `28 days · ${rangeText(start, end)} · all sources`;
+    const changes = insights.changes(
+      archive.days,
+      end,
+      state.changesComparison,
+    );
+    $("changes-cards").innerHTML =
+      changes
+        .map((c) => {
+          const m = metric(c.key);
+          return `<button class="change-card" type="button" data-change="${escapeHTML(c.key)}"><span>${escapeHTML(m.label)}</span><strong>${escapeHTML(difference(c.delta, m))}</strong><p>${escapeHTML(formatValue(c.target.median, m, true))} vs ${escapeHTML(formatValue(c.reference.median, m, true))} median</p><small>${c.target.n}/28 target days · ${c.reference.n} reference days · ${c.persistent}/4 weekly blocks</small><span class="change-link">Inspect comparison ↗</span></button>`;
+        })
+        .join("") ||
+      `<p class="insight-empty">No sustained change meets the display rules with enough comparable data. This can reflect limited coverage; it is not a health assessment.</p>`;
+    $("changes-cards")
+      .querySelectorAll("[data-change]")
+      .forEach((el) =>
+        el.addEventListener("click", () => {
+          state.comparison = state.changesComparison;
+          state.source = "all";
+          state.weekday = "all";
+          state.partial = false;
+          openMetric(el.dataset.change, start, end);
+        }),
+      );
+    const sleep = insights.sleepHabits(rows, Number(state.sleepReference));
+    $("sleep-habits").innerHTML =
+      compactStat(
+        `Below ${state.sleepReference} hours`,
+        sleep.n ? `${sleep.below} / ${sleep.n} nights` : "—",
+        `${sleep.n}/28 usable duration records`,
+      ) +
+      compactStat(
+        "Median bedtime",
+        formatValue(sleep.bedtime, metric("bedtime_hour")),
+        `${sleep.bedtimeN} nights`,
+      ) +
+      compactStat(
+        "Median wake time",
+        formatValue(sleep.wake, metric("wake_hour")),
+        `${sleep.wakeN} nights`,
+      ) +
+      compactStat(
+        "Bedtime spread",
+        isValue(sleep.spread) ? `${Math.round(sleep.spread)} min` : "—",
+        "Middle 50% · needs 7 nights",
+      );
+    $("weekly-intensity").innerHTML = insights
+      .weeklyIntensity(archive.days, end)
+      .map(
+        (w) =>
+          `<div class="intensity-row"><span>${escapeHTML(prettyDay(w.start, true))}<small>to ${escapeHTML(prettyDay(w.end, true))}</small></span><strong>${isValue(w.weighted) ? number.format(Math.round(w.weighted)) : "—"}<small>weighted min</small></strong><span>${w.n}/7 days<small>${w.complete ? `${Math.round(w.moderate)} mod · ${Math.round(w.vigorous)} vig` : "Incomplete · observed total"}</small></span></div>`,
+      )
+      .join("");
+    const fitness = (archive.fitness || []).filter((r) => r.day <= end).at(-1);
+    $("fitness-summary").innerHTML = compactStat(
+      "Latest recorded estimate",
+      formatValue(fitness?.value, metric("vo2_max"), true),
+      fitness
+        ? `Updated ${prettyDay(fitness.day)} · ${dayCount(fitness.day, end) - 1} days before yesterday`
+        : "No dated estimates available",
+    );
+    $("fitness-detail").disabled = !fitness;
+  }
+  function renderComparison(selected) {
+    const c = insights.compare(
+      [...allDayRows().values()],
+      selected.key,
+      state.start,
+      state.end,
+      state.comparison,
+      analysisOptions(),
+    );
+    const middle = (s) =>
+      s.n
+        ? `Middle 50%: ${formatValue(s.p25, selected)}–${formatValue(s.p75, selected)}`
+        : "No usable observations";
+    $("comparison-summary").innerHTML =
+      compactStat(
+        "Selected median",
+        formatValue(c.target.median, selected, true),
+        `${c.target.n}/${c.target.expected} usable days · ${middle(c.target)}`,
+      ) +
+      compactStat(
+        "Reference median",
+        formatValue(c.reference.median, selected, true),
+        `${c.reference.n} usable days · ${middle(c.reference)}`,
+      ) +
+      compactStat(
+        "Difference",
+        c.comparable ? difference(c.delta, selected) : "Not comparable",
+        c.comparable ? "Selected minus reference median" : c.reason,
+      );
+    $("comparison-note").textContent =
+      `Partial and limited-coverage days are always excluded from comparisons. Wear coverage is unknown on ${c.target.unknown} target and ${c.reference.unknown} reference days; these remain included. Ranges describe variation in observations, not confidence intervals.${state.comparison === "seasonal" ? " Seasonal center gives each eligible year equal weight; its range pools their observations." : ""}`;
+    $("comparison-windows").innerHTML = c.references
+      .map(
+        (r) =>
+          `<span>${escapeHTML(rangeText(r.start, r.end))}: ${r.n}/${r.expected} days${r.end >= state.start ? " · overlaps target, excluded" : r.n < Math.max(7, Math.ceil(r.expected * 0.7)) ? " · insufficient coverage, excluded" : ""}</span>`,
+      )
+      .join("");
+    const earliest =
+      c.references[0]?.start < state.start
+        ? c.references.at(-1).start
+        : state.start;
+    $("method-changes").textContent = (archive.method_changes || [])
+      .filter(
+        (m) =>
+          m.metrics.includes(selected.key) &&
+          m.day >= earliest &&
+          m.day <= state.end,
+      )
+      .map((m) => `${prettyDay(m.day)}: ${m.label}.`)
+      .join(" ");
+  }
+  const coverageNames = {
+    observed: "Observed",
+    unknown: "Wear unknown",
+    limited: "Limited coverage",
+    partial: "Partial day",
+    missing: "Missing",
+    filtered: "Filtered source",
+  };
+  function renderCoverage(rows) {
+    const months = [...new Set(rows.map((r) => r.day.slice(0, 7)))].reverse();
+    coveragePage = Math.min(
+      coveragePage,
+      Math.max(0, Math.ceil(months.length / 12) - 1),
+    );
+    const visible = months
+      .slice(coveragePage * 12, (coveragePage + 1) * 12)
+      .reverse();
+    const selected = metric(state.coverageMetric),
+      counts = {};
+    rows.forEach((r) => {
+      const c = insights.coverage(r, selected.key, state.source);
+      counts[c] = (counts[c] || 0) + 1;
+    });
+    $("coverage-legend").innerHTML = Object.entries(coverageNames)
+      .map(
+        ([key, label]) =>
+          `<span><i class="coverage-swatch cov-${key}"></i>${label} <strong>${counts[key] || 0}</strong></span>`,
+      )
+      .join("");
+    $("coverage-note").textContent =
+      `${selected.label} · ${plural(rows.length, "eligible day")} in selected range · select a date to inspect the stored values.`;
+    const byDay = new Map(rows.map((r) => [r.day, r]));
+    $("coverage-calendar").innerHTML =
+      visible
+        .map((month) => {
+          const first = `${month}-01`,
+            last = iso(
+              new Date(
+                Date.UTC(
+                  Number(month.slice(0, 4)),
+                  Number(month.slice(5, 7)),
+                  0,
+                ),
+              ),
+            );
+          const blanks = (parseDay(first).getUTCDay() + 6) % 7;
+          return `<section class="calendar-month"><h3>${escapeHTML(new Intl.DateTimeFormat("en-AU", { month: "long", year: "numeric", timeZone: "UTC" }).format(parseDay(first)))}</h3><div class="calendar-days">${weekdays.map((d) => `<span class="calendar-weekday">${d[0]}</span>`).join("")}${"<span></span>".repeat(blanks)}${dateSequence(
+            first,
+            last,
+          )
+            .map((day) => {
+              if (!byDay.has(day))
+                return `<span class="calendar-outside">${Number(day.slice(8))}</span>`;
+              const r = byDay.get(day),
+                c = insights.coverage(r, selected.key, state.source);
+              const title = `${prettyDay(day)} · ${coverageNames[c]} · ${formatValue(r[selected.key], selected, true)}`;
+              return `<button type="button" class="calendar-day cov-${c}" data-day="${day}" title="${escapeHTML(title)}" aria-label="${escapeHTML(title)}">${Number(day.slice(8))}</button>`;
+            })
+            .join("")}</div></section>`;
+        })
+        .join("") ||
+      `<p class="insight-empty">No calendar days match this slice.</p>`;
+    $("coverage-calendar")
+      .querySelectorAll("[data-day]")
+      .forEach((b) =>
+        b.addEventListener("click", () => showDay(b.dataset.day)),
+      );
+    $("coverage-page-label").textContent = visible.length
+      ? `${visible[0]} – ${visible.at(-1)} · ${months.length} months in range`
+      : "No months";
+    $("coverage-previous").disabled = (coveragePage + 1) * 12 >= months.length;
+    $("coverage-next").disabled = coveragePage === 0;
+  }
+  function renderHourly() {
+    const hours = (archive.hourly || []).filter(
+      (h) =>
+        eligibleDay(h.day) &&
+        !h.partial &&
+        (state.source === "all" || h.source === state.source),
+    );
+    const recorded = (archive.hourly || []).map((h) => h.day).sort();
+    const history = archive.hourly_history || {};
+    $("hourly-scope").textContent = recorded.length
+      ? `Available hourly records: ${rangeText(recorded[0], recorded.at(-1))} · gaps may occur`
+      : "Hourly records have not been prepared for this archive.";
+    $("prepare-hourly").hidden = !history.available || history.files > 0;
+    $("prepare-hourly").disabled = preparingHourly;
+    $("prepare-hourly").textContent = preparingHourly
+      ? "Preparing local history…"
+      : "Prepare local hourly history";
+    const groups = Array.from({ length: 24 }, (_, hour) => {
+      const values = hours.filter((h) => h.hour === hour).map((h) => h.value);
+      return {
+        hour,
+        n: values.length,
+        value: values.length >= 3 ? insights.median(values) : null,
+      };
+    });
+    $("hourly-chart").innerHTML = groups
+      .map((g) => {
+        const title = `${String(g.hour).padStart(2, "0")}:00 · ${g.n} days · ${isValue(g.value) ? `${Math.round(g.value)} stress points` : "insufficient data"}`;
+        return `<div class="hour-column" title="${escapeHTML(title)}" tabindex="0" aria-label="${escapeHTML(title)}"><span class="hour-count">${g.n}</span><div class="hour-track">${isValue(g.value) ? `<div class="hour-bar" style="height:${g.value}%"></div>` : ""}</div><span>${g.hour % 3 === 0 ? String(g.hour).padStart(2, "0") : ""}</span></div>`;
+      })
+      .join("");
+    if (!preparingHourly)
+      $("hourly-status").textContent =
+        `${plural(new Set(hours.map((h) => h.day)).size, "day")} contribute to this slice; counts above each hour show eligible days. ${history.files ? `Prepared history examined ${history.files} indexed monitoring files (bounded to the latest 1,000 by filename sequence); ${history.errors || 0} decode failures. This is not exhaustive historical coverage.` : archive.delivery?.mode === "cloud" ? "Historical detail is prepared by the scheduled cloud job when an export is available." : "Historical detail can be prepared locally from the original export."}`;
+  }
+  async function prepareHourly() {
+    if (preparingHourly) return;
+    preparingHourly = true;
+    renderHourly();
+    $("hourly-status").textContent =
+      "Decoding a bounded set of local FIT files. This can take a moment…";
+    try {
+      await readResponse(
+        await fetch("/api/hourly", {
+          method: "POST",
+          headers: { "X-Dashboard-Request": "1" },
+          credentials: "same-origin",
+        }),
+      );
+      preparingHourly = false;
+      await loadData();
+    } catch (error) {
+      $("hourly-status").textContent = error.message;
+    } finally {
+      preparingHourly = false;
+      $("prepare-hourly").disabled = false;
+      $("prepare-hourly").textContent = "Prepare local hourly history";
+    }
   }
   function renderOverview(rows) {
     renderTiles();
+    renderInsightsOverview();
     if (!detailOpen) return;
     const selected = metric();
     const summary = stats(rows, selected.key);
     $("metric-heading").textContent = selected.label;
     $("summary-cards").innerHTML =
       summaryCard(
-        "Daily average",
+        selected.key === "vo2_max" ? "Update average" : "Daily average",
         averageFormat(summary.mean, selected),
         `${plural(summary.count, "observed day")}${summary.partial ? ` · ${summary.partial} partial` : ""}`,
         true,
@@ -444,7 +772,7 @@
       summaryCard(
         "Coverage",
         `${number.format(summary.count)} / ${number.format(summary.eligible)}`,
-        "Days with usable values",
+        "Days displayed with current filters",
       ) +
       summaryCard(
         "Low",
@@ -465,14 +793,22 @@
       week: "Weekly averages",
       month: "Monthly averages",
     }[state.bucket];
-    $("trend-subtitle").textContent = activityMetric(selected.key)
-      ? "Daily totals of recorded activities. Unknown days stay missing; a recorded zero is not a claim of no movement."
-      : state.bucket === "day"
-        ? `${selected.label} · ${unitText(selected)}`
-        : "Mean of observed daily values · weeks start Monday";
+    $("trend-subtitle").textContent =
+      selected.key === "vo2_max"
+        ? "Only dated Garmin estimates; gaps between updates stay empty. Grouped values average the observed updates."
+        : selected.key === "awake_stress"
+          ? "Available from historical export summaries; newer API days may have no awake-stress value. Grouped values average observed days."
+          : selected.unit === "clock"
+            ? "Recorded local clock time · grouped values average observed nights"
+            : activityMetric(selected.key)
+              ? "Daily totals of recorded activities. Unknown days stay missing; a recorded zero is not a claim of no movement."
+              : state.bucket === "day"
+                ? `${selected.label} · ${unitText(selected)}`
+                : "Mean of observed daily values · weeks start Monday";
     $("partial-legend").hidden = !summary.partial;
     trendChart(bucketRows(rows, selected.key), selected);
     renderRecords(rows, selected);
+    renderComparison(selected);
   }
   function bucketRows(rows, key) {
     const groups = new Map();
@@ -580,7 +916,7 @@
     let content = `<defs><linearGradient id="trend-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#7b9bff" stop-opacity=".14"/><stop offset="100%" stop-color="#7b9bff" stop-opacity=".01"/></linearGradient></defs>`;
     for (let i = 0; i <= 4; i++) {
       const value = range.min + ((range.max - range.min) * i) / 4;
-      content += `<line class="gridline" x1="${left}" x2="${width - right}" y1="${y(value)}" y2="${y(value)}"/><text x="${left - 11}" y="${y(value) + 4}" text-anchor="end">${niceAxis(value)}</text>`;
+      content += `<line class="gridline" x1="${left}" x2="${width - right}" y1="${y(value)}" y2="${y(value)}"/><text x="${left - 11}" y="${y(value) + 4}" text-anchor="end">${selected.unit === "clock" ? formatValue(value, selected) : niceAxis(value)}</text>`;
     }
     const tickCount = Math.min(points.length, width < 500 ? 4 : 7);
     const tickIndices = [
@@ -654,7 +990,13 @@
         css: "partial",
         detail: "A partial observation is stored",
       };
-    return { label: "Observed", css: "", detail: "Observation available" };
+    const quality = insights.coverage(row, key, state.source);
+    return {
+      label: coverageNames[quality] || "Observed",
+      css: quality === "limited" ? "partial" : "",
+      detail:
+        "Observation available; wear coverage is separate from collection time",
+    };
   }
   function sourceLabel(source) {
     return source === "api"
@@ -710,6 +1052,12 @@
     $("detail-sync").textContent = row.watch_sync_at
       ? `Watch last synced: ${formatTimestamp(row.watch_sync_at)}`
       : "Watch sync time is unavailable for this day.";
+    if (
+      isValue(row.wear?.valid_stress_minutes) &&
+      isValue(row.wear?.off_wrist_minutes)
+    )
+      $("detail-sync").textContent +=
+        ` Export coverage: ${number.format(row.wear.valid_stress_minutes)} valid stress minutes; ${number.format(row.wear.off_wrist_minutes)} off-wrist minutes.`;
     $("day-details").innerHTML = `<table><tbody>${allMetrics()
       .map((m) => {
         const coverage = coverageLabel(row, m.key);
@@ -719,39 +1067,33 @@
     $("day-dialog").showModal();
   }
   function renderExplore(rows) {
-    const xMetric = metric(state.x),
-      yMetric = metric(state.y);
-    const pairs = rows
-      .map((row) => ({
-        day: row.day,
-        x: observation(row, state.x),
-        y: observation(row, state.y),
-        partial: isPartial(row, state.x) || isPartial(row, state.y),
-      }))
-      .filter((point) => point.x !== null && point.y !== null);
+    const axisMetric = (key) =>
+      state.adjustment === "month"
+        ? {
+            ...metric(key),
+            label: `${metric(key).label} deviation`,
+            unit: metric(key).unit === "clock" ? "h" : metric(key).unit,
+          }
+        : metric(key);
+    const xMetric = axisMetric(state.x),
+      yMetric = axisMetric(state.y);
+    const result = insights.relationship(
+      archive.days,
+      state.x,
+      state.y,
+      state.start,
+      state.end,
+      Number(state.lag),
+      state.adjustment,
+      analysisOptions(),
+    );
+    const { pairs, rho } = result;
     scatterChart(pairs, xMetric, yMetric);
+    $("relationship-description").textContent =
+      `${metric(state.x).label}${state.lag !== "0" ? ` ${state.lag} calendar day(s) earlier` : " on the same day"} → ${metric(state.y).label}. Dates and weekday filters apply to the vertical metric; earlier values may fall before the slice. Missing dates are never bridged.`;
     const pairedCount = `${plural(pairs.length, "paired day")} of ${rows.length} eligible`;
-    if (pairs.length < 5)
-      $("correlation-note").textContent =
-        `${pairedCount}. At least 5 paired observations are needed to describe an association; more data gives a steadier picture.`;
-    else if (state.x === state.y)
-      $("correlation-note").textContent =
-        `${pairedCount}. Choose two different metrics to explore a relationship.`;
-    else {
-      const avgX = mean(pairs.map((p) => p.x)),
-        avgY = mean(pairs.map((p) => p.y));
-      const xx = sum(pairs.map((p) => (p.x - avgX) ** 2)),
-        yy = sum(pairs.map((p) => (p.y - avgY) ** 2));
-      const r =
-        xx && yy
-          ? sum(pairs.map((p) => (p.x - avgX) * (p.y - avgY))) /
-            Math.sqrt(xx * yy)
-          : null;
-      $("correlation-note").textContent =
-        r === null
-          ? `${pairedCount}. One metric has no variation, so a correlation cannot be calculated.`
-          : `${pairedCount}. Pearson r = ${r.toFixed(2)}: ${Math.abs(r) < 0.2 ? "little linear association in this slice" : `a ${Math.abs(r) < 0.5 ? "modest" : Math.abs(r) < 0.75 ? "moderate" : "strong"} ${r > 0 ? "positive" : "negative"} linear association in this slice`}. This is descriptive${pairs.length < 30 ? "; the sample is small" : ""}, not evidence of cause and effect.`;
-    }
+    $("correlation-note").textContent =
+      `${pairedCount}. ${state.x === state.y && state.lag === "0" ? "Choose two different metrics." : pairs.length < 30 ? "At least 30 pairs are required to display a correlation." : rho === null ? "Correlation is undefined because a metric has no variation." : `Spearman ρ = ${rho.toFixed(2)} (rank association).`} ${state.adjustment === "month" ? "Both values are centered within each outcome calendar month; months with fewer than five pairs are excluded. This reduces monthly drift but does not fully control seasonality." : "Raw patterns can reflect seasonality and long-term trends."} Partial and limited-coverage days are always excluded. Consecutive days are not independent, and Garmin scores may share inputs. This does not establish causation.`;
     const chosen = metric(state.weekdayMetric);
     $("weekday-subtitle").textContent = `${chosen.label} · observed averages`;
     const groups = weekdays.map((day, index) => {
@@ -768,6 +1110,7 @@
           `<div class="weekday-row" aria-label="${escapeHTML(`${group.day}: ${formatValue(group.value, chosen, true)}, ${group.n} observed days`)}"><span>${group.day}</span><div class="weekday-track">${group.value !== null ? `<div class="weekday-fill" style="width:${Math.max(0, (group.value / max) * 100)}%"></div>` : ""}</div><div class="weekday-number">${escapeHTML(formatValue(group.value, chosen))}<span>n=${group.n}</span></div></div>`,
       )
       .join("");
+    renderHourly();
   }
   function scatterChart(points, xMetric, yMetric) {
     if (!points.length) {
@@ -795,11 +1138,11 @@
     for (let i = 0; i <= 4; i++) {
       const xv = xRange.min + ((xRange.max - xRange.min) * i) / 4,
         yv = yRange.min + ((yRange.max - yRange.min) * i) / 4;
-      content += `<line class="gridline" x1="${left}" x2="${width - right}" y1="${y(yv)}" y2="${y(yv)}"/><text x="${left - 10}" y="${y(yv) + 4}" text-anchor="end">${niceAxis(yv)}</text><text x="${x(xv)}" y="${height - bottom + 21}" text-anchor="middle">${niceAxis(xv)}</text>`;
+      content += `<line class="gridline" x1="${left}" x2="${width - right}" y1="${y(yv)}" y2="${y(yv)}"/><text x="${left - 10}" y="${y(yv) + 4}" text-anchor="end">${yMetric.unit === "clock" ? formatValue(yv, yMetric) : niceAxis(yv)}</text><text x="${x(xv)}" y="${height - bottom + 21}" text-anchor="middle">${xMetric.unit === "clock" ? formatValue(xv, xMetric) : niceAxis(xv)}</text>`;
     }
     content += `<text class="axis-label" x="${left + innerW / 2}" y="${height - 5}" text-anchor="middle">${escapeHTML(xMetric.label)}${unitText(xMetric) ? ` (${escapeHTML(unitText(xMetric))})` : ""}</text><text class="axis-label" transform="translate(12 ${top + innerH / 2}) rotate(-90)" text-anchor="middle">${escapeHTML(yMetric.label)}${unitText(yMetric) ? ` (${escapeHTML(unitText(yMetric))})` : ""}</text>`;
     points.forEach((point) => {
-      const text = `${prettyDay(point.day)}\n${xMetric.label}: ${formatValue(point.x, xMetric, true)}\n${yMetric.label}: ${formatValue(point.y, yMetric, true)}${point.partial ? "\nIncludes partial data" : ""}`;
+      const text = `${metric(state.x).label} · ${prettyDay(point.xDay)}: ${formatValue(point.rawX ?? point.x, metric(state.x), true)}\n${metric(state.y).label} · ${prettyDay(point.day)}: ${formatValue(point.rawY ?? point.y, metric(state.y), true)}${state.adjustment === "month" ? `\nMonthly deviations: ${formatValue(point.x, xMetric, true)}, ${formatValue(point.y, yMetric, true)}` : ""}`;
       const tip = svgTip(text);
       content += `<circle class="scatter-point" cx="${x(point.x)}" cy="${y(point.y)}" r="${points.length > 600 ? 3.5 : 5.5}" ${point.partial ? 'style="fill:#e7b76b"' : ""} data-tip="${tip}" tabindex="0" aria-label="${escapeHTML(text)}"><title>${escapeHTML(text)}</title></circle>`;
     });
@@ -814,6 +1157,8 @@
           (state.source === "all" || activity.source === state.source) &&
           (!includeActivityFilters ||
             ((state.sport === "all" || activity.sport === state.sport) &&
+              (state.pool === "all" ||
+                activity.swim?.pool_length_m === Number(state.pool)) &&
               (!state.search ||
                 `${activity.name || ""} ${activity.sport || ""}`
                   .toLowerCase()
@@ -821,8 +1166,67 @@
       )
       .sort((a, b) => b.day.localeCompare(a.day));
   }
+  function pace(seconds) {
+    if (!isValue(seconds)) return "—";
+    const rounded = Math.round(seconds);
+    return `${Math.floor(rounded / 60)}:${String(rounded % 60).padStart(2, "0")} /100 m`;
+  }
+  function swimDetails(activity) {
+    if (activity.sport !== "lap_swimming") return "";
+    const s = activity.swim;
+    if (!s)
+      return '<small class="swim-unavailable">Active-time detail unavailable</small>';
+    const mins = (v) => (isValue(v) ? `${v.toFixed(1)} min` : "—");
+    return `<details class="swim-details"><summary>Swim detail · ${s.pool_length_m ? `${escapeHTML(s.pool_length_m)} m pool` : "pool unknown"}</summary><dl>${Object.entries(
+      {
+        "Active time": mins(s.active_minutes),
+        "Timer time": mins(s.timer_minutes),
+        "Elapsed time": mins(s.elapsed_minutes),
+        "Rest / pauses": mins(s.rest_minutes),
+        "Active pace": pace(s.active_pace_seconds_100m),
+        SWOLF: s.swolf ?? "—",
+        Source: "Matched FIT session",
+      },
+    )
+      .map(([k, v]) => `<dt>${k}</dt><dd>${escapeHTML(v)}</dd>`)
+      .join("")}</dl></details>`;
+  }
+  function renderSwimSummary(activities) {
+    const swims = activities.filter((a) => a.sport === "lap_swimming");
+    $("swim-panel").hidden = !swims.length;
+    const detailed = swims.filter((a) => a.swim);
+    const pools = [
+      ...new Set(detailed.map((a) => a.swim.pool_length_m).filter(isValue)),
+    ];
+    const samePool =
+      pools.length === 1 &&
+      detailed.every((a) => a.swim.pool_length_m === pools[0]);
+    $("swim-note").textContent =
+      `${detailed.length}/${swims.length} swims have matched FIT detail. ${samePool ? `${pools[0]} m pool; session distances may differ.` : "Choose a pool length to compare active pace and SWOLF within the same pool size."}`;
+    const values = (key) => detailed.map((a) => a.swim[key]).filter(isValue);
+    const active = values("active_minutes"),
+      paces = values("active_pace_seconds_100m"),
+      swolf = values("swolf");
+    $("swim-summary").innerHTML =
+      compactStat(
+        "Median active time",
+        active.length ? `${insights.median(active).toFixed(1)} min` : "—",
+        `${active.length} sessions`,
+      ) +
+      compactStat(
+        "Median active pace",
+        samePool ? pace(insights.median(paces)) : "Select a pool",
+        `${paces.length} sessions with active time & distance`,
+      ) +
+      compactStat(
+        "Median SWOLF",
+        samePool && swolf.length ? insights.median(swolf).toFixed(1) : "—",
+        "Same pool length required",
+      );
+  }
   function renderActivities() {
     const activities = filteredActivities();
+    renderSwimSummary(activities);
     const distances = activities.map((a) => a.distance_km).filter(isValue);
     const durations = activities.map((a) => a.duration_minutes).filter(isValue);
     $("activity-summary").innerHTML =
@@ -859,7 +1263,7 @@
         .slice(activityPage * PAGE_SIZE, (activityPage + 1) * PAGE_SIZE)
         .map(
           (activity) =>
-            `<tr><td><span class="table-muted">${escapeHTML(prettyDay(activity.day))}</span><p class="activity-name" title="${escapeHTML(activity.name || "Untitled activity")}">${escapeHTML(activity.name || "Untitled activity")}</p></td><td>${escapeHTML(sportLabel(activity.sport))}</td><td>${isValue(activity.distance_km) ? `${number.format(Math.round(activity.distance_km * 100) / 100)} km` : "—"}</td><td>${isValue(activity.duration_minutes) ? `${number.format(Math.round(activity.duration_minutes * 10) / 10)} min` : "—"}</td><td>${isValue(activity.average_hr_bpm) ? `${number.format(Math.round(activity.average_hr_bpm))} bpm` : "—"}</td><td class="table-muted">${escapeHTML(sourceLabel(activity.source))}</td></tr>`,
+            `<tr><td><span class="table-muted">${escapeHTML(prettyDay(activity.day))}</span><p class="activity-name" title="${escapeHTML(activity.name || "Untitled activity")}">${escapeHTML(activity.name || "Untitled activity")}</p>${swimDetails(activity)}</td><td>${escapeHTML(sportLabel(activity.sport))}</td><td>${isValue(activity.distance_km) ? `${number.format(Math.round(activity.distance_km * 100) / 100)} km` : "—"}</td><td>${isValue(activity.duration_minutes) ? `${number.format(Math.round(activity.duration_minutes * 10) / 10)} min` : "—"}</td><td>${isValue(activity.average_hr_bpm) ? `${number.format(Math.round(activity.average_hr_bpm))} bpm` : "—"}</td><td class="table-muted">${escapeHTML(sourceLabel(activity.source))}</td></tr>`,
         )
         .join("") ||
       `<tr><td colspan="6" class="table-empty"><div class="empty-state"><strong>No recorded activities in this slice</strong><p>Try a wider date range or another activity filter. An empty log does not mean there was no exercise.</p></div></td></tr>`;
@@ -900,13 +1304,23 @@
   }
   function renderFreshness() {
     const fresh = archive.freshness || {};
-    const problems = fresh.stale || fresh.refresh_error || fresh.cache_only;
+    const cloud = archive.delivery?.mode === "cloud";
+    $("privacy-label").textContent = cloud ? "Private" : "Local";
+    const problems =
+      fresh.stale ||
+      fresh.publication_stale ||
+      fresh.refresh_error ||
+      fresh.cache_only;
     $("freshness-dot").classList.toggle("warning", Boolean(problems));
     $("freshness-label").textContent = fresh.stale
       ? "Cloud collection is overdue"
       : fresh.cache_only || fresh.refresh_error
         ? "Showing the local cache"
-        : "Your local archive";
+        : fresh.publication_stale
+          ? "Dashboard update is overdue"
+          : cloud
+            ? "Your private cloud archive"
+            : "Your local archive";
     const fields = [
       ["R2 archive checked", formatTimestamp(fresh.checked_at)],
       ["Last cloud collection", formatTimestamp(fresh.cloud_last_success_at)],
@@ -930,6 +1344,11 @@
             : "No successful collection timestamp",
       ],
     ];
+    if (cloud)
+      fields.unshift([
+        "Dashboard published",
+        formatTimestamp(archive.delivery.published_at),
+      ]);
     $("freshness-details").innerHTML = fields
       .map(
         ([key, value]) =>
@@ -965,9 +1384,13 @@
       ? `Refresh unavailable; showing cached data. ${fresh.refresh_error}`
       : fresh.stale
         ? "The last cloud collection is overdue. See collection details below for freshness and gaps."
-        : fresh.cache_only
-          ? "Showing the stored local cache. Use Refresh from R2 to check for newer archive data."
-          : `Archive checked ${formatTimestamp(fresh.checked_at)} · Latest stored day ${prettyDay(archive.range.end)}`;
+        : fresh.publication_stale
+          ? "The dashboard update is overdue. The last published view is shown below."
+          : fresh.cache_only
+            ? "Showing the stored local cache. Use Refresh from R2 to check for newer archive data."
+            : cloud
+              ? `Updated ${formatTimestamp(archive.delivery.published_at)} · Refresh loads the latest published dashboard.`
+              : `Archive checked ${formatTimestamp(fresh.checked_at)} · Latest stored day ${prettyDay(archive.range.end)}`;
   }
   function bindPlotTooltips() {
     document.querySelectorAll("[data-tip]").forEach((point) => {
@@ -1032,9 +1455,11 @@
           `<option value="${escapeHTML(m.key)}">${escapeHTML(m.label)}</option>`,
       )
       .join("");
-    ["x-metric", "y-metric", "weekday-metric"].forEach((id) => {
-      $(id).innerHTML = options;
-    });
+    ["x-metric", "y-metric", "weekday-metric", "coverage-metric"].forEach(
+      (id) => {
+        $(id).innerHTML = options;
+      },
+    );
     $("metric-select").innerHTML = allMetrics()
       .map(
         (m) =>
@@ -1074,17 +1499,23 @@
           ? payload.error
           : typeof payload.message === "string"
             ? payload.message
-            : `The local archive request failed (${response.status}).`,
+            : `The archive request failed (${response.status}).`,
       );
     return payload;
   }
   async function loadData() {
     try {
-      const payload = await readResponse(
-        await fetch("/api/data", {
-          cache: "no-store",
-          credentials: "same-origin",
-        }),
+      const response = await fetch("/api/data", {
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      if (response.redirected || response.status === 403)
+        throw new Error(
+          "Your session has expired or access was denied. Reload this page to sign in.",
+        );
+      const payload = summaries.currentCloudSnapshot(
+        await readResponse(response),
+        response.headers.get("X-Dashboard-Served-At"),
       );
       const validRange =
         (validDay(payload.range?.start) && validDay(payload.range?.end)) ||
@@ -1097,7 +1528,7 @@
         !validRange
       )
         throw new Error(
-          "The archive response is incomplete. Check the local dashboard server logs.",
+          "The archive response is incomplete. Try refreshing the dashboard.",
         );
       archive = {
         ...payload,
@@ -1138,18 +1569,19 @@
     $("status").className = "status-panel";
     $("status").textContent = "Checking R2 for the latest stored data…";
     try {
-      await readResponse(
-        await fetch("/api/refresh", {
-          method: "POST",
-          headers: { "X-Dashboard-Request": "1" },
-          credentials: "same-origin",
-        }),
-      );
+      if (archive?.delivery?.mode !== "cloud")
+        await readResponse(
+          await fetch("/api/refresh", {
+            method: "POST",
+            headers: { "X-Dashboard-Request": "1" },
+            credentials: "same-origin",
+          }),
+        );
       await loadData();
     } catch (error) {
       $("status").className = "status-panel error";
       $("status").textContent =
-        `R2 refresh failed. ${archive ? "Your existing local view remains available. " : ""}${error.message}`;
+        `Refresh failed. ${archive ? "Your existing view remains available. " : ""}${error.message}`;
       if (!archive) {
         $("error-message").textContent = error.message;
         $("error-panel").hidden = false;
@@ -1226,6 +1658,13 @@
       "y-metric": "y",
       "weekday-metric": "weekdayMetric",
       "sport-filter": "sport",
+      "comparison-mode": "comparison",
+      "changes-comparison": "changesComparison",
+      "sleep-reference": "sleepReference",
+      "relationship-lag": "lag",
+      "relationship-adjust": "adjustment",
+      "pool-filter": "pool",
+      "coverage-metric": "coverageMetric",
     }))
       $(id).addEventListener("change", () => {
         state[key] = $(id).value;
@@ -1247,18 +1686,32 @@
       state.partial = false;
       state.sport = "all";
       state.search = "";
+      state.pool = "all";
       update();
     });
     $("refresh").addEventListener("click", refreshArchive);
+    $("prepare-hourly").addEventListener("click", prepareHourly);
+    $("fitness-detail").addEventListener("click", () =>
+      openMetric("vo2_max", archive.range.start, archive.range.end),
+    );
+    $("coverage-previous").addEventListener("click", () => {
+      coveragePage++;
+      renderCoverage(rowsForSlice());
+    });
+    $("coverage-next").addEventListener("click", () => {
+      coveragePage--;
+      renderCoverage(rowsForSlice());
+    });
     $("retry").addEventListener("click", loadData);
     $("export-csv").addEventListener("click", csvExport);
     $("close-detail").addEventListener("click", () => $("day-dialog").close());
     $("close-detail-panel").addEventListener("click", () => {
       detailOpen = false;
       update(false);
-      $("metric-grid")
-        .querySelector(`[data-metric="${state.metric}"]`)
-        ?.focus({ preventScroll: true });
+      (
+        document.querySelector(`[data-metric="${state.metric}"]`) ||
+        $("fitness-detail")
+      ).focus({ preventScroll: true });
     });
     $("day-dialog").addEventListener("click", (event) => {
       if (event.target === $("day-dialog")) {

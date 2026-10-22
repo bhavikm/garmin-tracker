@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
 from dashboard_data import build_payload
+from dashboard_detail import build_hourly, hourly_history
 from local_analysis import PROJECT, refresh
 from tracker import R2, local_lock
 
@@ -23,6 +24,7 @@ ASSETS = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/summary.js": ("summary.js", "text/javascript; charset=utf-8"),
+    "/insights.js": ("insights.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 
@@ -57,6 +59,16 @@ class DashboardState:
                 raise FileNotFoundError("No local archive cache")
             metadata = json.loads(metadata_path.read_text())
             payload = build_payload(metadata)
+            history = hourly_history(metadata, self.root)
+            hours = {(r["day"], r["hour"]): r for r in history["hours"]}
+            hours.update({(r["day"], r["hour"]): r for r in payload.get("hourly", [])})
+            payload["hourly"] = list(hours.values())
+            payload["hourly_history"] = {
+                "files": history["files"],
+                "errors": history["errors"],
+                "available": bool(metadata.get("history"))
+                and any((PROJECT / "data" / "imports").rglob("*.zip")),
+            }
             payload["freshness"].update(
                 refresh_error=self.refresh_error, cache_only=self.cache_only
             )
@@ -67,6 +79,11 @@ class DashboardState:
                     0, "Opened in cached mode. R2 has not been checked during this session."
                 )
             return payload
+
+    def prepare_hourly(self):
+        with self.lock:
+            metadata = json.loads((self.root / "current.json").read_text())
+            build_hourly(metadata, self.root, PROJECT / "data" / "imports")
 
 
 class DashboardServer(ThreadingHTTPServer):
@@ -145,6 +162,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed() or self.headers.get("X-Dashboard-Request") != "1":
             self.respond(403, {"error": "Refresh must be requested from the local dashboard."})
+            return
+        if self.path == "/api/hourly":
+            try:
+                self.server.state.prepare_hourly()
+                self.respond(200, {"ok": True})
+            except Exception:  # noqa: BLE001 - no paths or private source details
+                self.respond(
+                    503,
+                    {
+                        "error": "Hourly history could not be prepared. The original export must be available locally; existing data remain usable."
+                    },
+                )
             return
         if self.path != "/api/refresh":
             self.respond(404, {"error": "Not found"})

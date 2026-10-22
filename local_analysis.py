@@ -233,6 +233,13 @@ def daily_rows(db, start, end):
         )
         seconds = number(dto.get("sleepTimeSeconds"), minimum=1)
         score = (dto.get("sleepScores") or {}).get("overall") or {}
+        sleep_respiration = number(respiration.get("avgSleepRespirationValue"), minimum=1)
+        sleep_respiration_source = "respiration"
+        if sleep_respiration is None:
+            sleep_respiration = number(
+                dto.get("averageRespiration", dto.get("averageRespirationValue")), minimum=1
+            )
+            sleep_respiration_source = "sleep"
         row = {
             "day": day,
             "steps": number(daily.get("totalSteps")),
@@ -244,7 +251,8 @@ def daily_rows(db, start, end):
             "body_battery_high": number(daily.get("bodyBatteryHighestValue"), maximum=100),
             "body_battery_low": number(daily.get("bodyBatteryLowestValue"), maximum=100),
             "waking_respiration": number(respiration.get("avgWakingRespirationValue"), minimum=1),
-            "sleep_respiration": number(respiration.get("avgSleepRespirationValue"), minimum=1),
+            "sleep_respiration": sleep_respiration,
+            "metric_source_kinds": {"sleep_respiration": sleep_respiration_source},
             "garmin_hrv_status": hrv_summary.get("status"),
             "garmin_hrv_baseline": hrv_summary.get("baseline"),
             "source_last_watch_sync_utc": daily.get("lastSyncTimestampGMT"),
@@ -315,9 +323,23 @@ def packet(db, metadata, period, now):
         # Keep partial values visible, but exclude them from baseline comparisons.
         measured = stats(target, key)
         completed_target = stats(
-            [r for r in target if source not in r["collected_before_day_end"]], key
+            [
+                r
+                for r in target
+                if r.get("metric_source_kinds", {}).get(key, source)
+                not in r["collected_before_day_end"]
+            ],
+            key,
         )
-        reference = stats([r for r in baseline if source not in r["collected_before_day_end"]], key)
+        reference = stats(
+            [
+                r
+                for r in baseline
+                if r.get("metric_source_kinds", {}).get(key, source)
+                not in r["collected_before_day_end"]
+            ],
+            key,
+        )
         enough = reference["n"] >= 7 and completed_target["n"] >= (1 if period == "daily" else 5)
         delta = (completed_target["mean"] - reference["median"]) if enough else None
         comparisons[key] = {
