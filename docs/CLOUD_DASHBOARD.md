@@ -9,6 +9,26 @@ There is no always-on Python server, extra database service, or AI API.
 Codex's daily/weekly reports, automation settings, commands, and local report paths
 are unchanged. Reports are neither read nor uploaded by the dashboard publisher.
 
+## Live deployment
+
+The private dashboard is available at
+<https://garmin-dashboard.garmin-private-dashboard.workers.dev/>.
+Sign in with the owner's Cloudflare account. Access protects all Worker traffic
+with an exact-email allow policy; the Worker verifies the signed identity again.
+Cloudflare Workers and Zero Trust use their free plans, with the existing private
+R2 bucket and Render cron. No additional Render service was created.
+
+On 23 October 2026 (Melbourne), source commit `f3862a8` was published to GitHub
+and deployed by Render Blueprint sync. A manual cloud run completed successfully
+and published a checksum-verified snapshot at 01:47 AEDT. Authenticated browser
+checks confirmed loading, refresh, chart drill-down and calculated insights;
+unauthenticated API requests were redirected to Access without dashboard data.
+Local verification passed 65 Python, 25 browser-calculation and 5 Worker tests.
+
+The daily schedule remains `17 1 * * *` UTC: 12:17 pm Melbourne during AEDT,
+11:17 am during AEST. The first scheduled execution of this new publisher was
+not yet observed at deployment verification; the completed run was manual.
+
 ## Components
 
 - `cloud_sync.py`: runs the existing `tracker.py cloud-sync`, then publishes the
@@ -91,7 +111,9 @@ the existing local dashboard still runs without npm or a frontend build.
    This writes the separate dashboard objects and leaves the live collector intact.
 7. Publish reviewed source to the private GitHub repository. Apply the existing cron's
    start command `python cloud_sync.py` and deploy the intended commit in the confirmed
-   Garmin workspace. Auto-deployment remains off. Wait for any active run to finish
+   Garmin workspace. Service auto-deployment remains off, but Blueprint auto-sync
+   can apply a changed `render.yaml` and deploy after a push. Inspect the current
+   deployment before triggering another. Wait for any active run to finish
    before a manual verification run: triggering cancels an active Render cron run.
 8. Verify an unauthenticated request returns an Access login/denial without health
    data, a valid owner login displays charts and insights, refresh works, and a
