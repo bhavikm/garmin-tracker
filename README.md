@@ -1,8 +1,22 @@
 # Garmin Tracker
 
-Personal Garmin archive: a daily Python job on Render, private Cloudflare R2 storage,
-SQLite analysis, local reports, and a local web dashboard. The collector only calls
-Garmin read/download methods. Its account token can have broader permissions.
+Build a private archive for your own Garmin account using the official Garmin Connect Personal API. Run it on a laptop with SQLite and files, or in your own Cloudflare account with Workers, D1 and a private R2 bucket.
+
+## Start locally
+
+With Node.js 24+, npm and Python 3.12, run this from the checkout:
+
+```sh
+python3 setup_personal.py local --serve
+```
+
+Create a key in [Garmin Connect](https://connect.garmin.com/app/settings/personalApiToken). The installer prompts privately for the key, collects seven recent calendar dates and serves the dashboard on loopback. Add `--schedule` to register a macOS or Linux user schedule. [Personal API setup, cloud deployment and backup](docs/PERSONAL_API.md)
+
+To assemble a source-only copy for another owner, run `python3 package_personal.py data/releases/garmin-personal.zip` and share the resulting ZIP. Each owner provisions their own credentials.
+
+## Existing archive
+
+The original installation uses a Render collector and a private Cloudflare dashboard. Its historical importer and readers remain available during migration. Its commands and deployment history are documented below.
 
 ## Documentation
 

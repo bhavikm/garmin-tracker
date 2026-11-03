@@ -18,3 +18,6 @@ node_modules/
 .wrangler/
 cloud_dashboard/wrangler.local.json
 cloud_dashboard/.dev.vars*
+
+cloud_dashboard/personal/wrangler.*.local.json
+cloud_dashboard/personal/.dev.vars*

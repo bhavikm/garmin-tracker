@@ -1,0 +1,146 @@
+[
+  {
+    "key": "steps",
+    "label": "Steps",
+    "unit": "steps",
+    "category": "Movement",
+    "decimals": 0,
+    "source_kind": "daily"
+  },
+  {
+    "key": "resting_hr_bpm",
+    "label": "Resting heart rate",
+    "unit": "bpm",
+    "category": "Heart",
+    "decimals": 0,
+    "source_kind": "daily"
+  },
+  {
+    "key": "stress",
+    "label": "Stress",
+    "unit": "score",
+    "category": "Stress",
+    "decimals": 0,
+    "source_kind": "daily"
+  },
+  {
+    "key": "sleep_hours",
+    "label": "Sleep duration",
+    "unit": "h",
+    "category": "Sleep",
+    "decimals": 1,
+    "source_kind": "sleep"
+  },
+  {
+    "key": "sleep_score",
+    "label": "Sleep score",
+    "unit": "score",
+    "category": "Sleep",
+    "decimals": 0,
+    "source_kind": "sleep"
+  },
+  {
+    "key": "overnight_hrv_ms",
+    "label": "Overnight HRV",
+    "unit": "ms",
+    "category": "Recovery",
+    "decimals": 0,
+    "source_kind": "hrv"
+  },
+  {
+    "key": "body_battery_high",
+    "label": "Body Battery high",
+    "unit": "score",
+    "category": "Recovery",
+    "decimals": 0,
+    "source_kind": "daily"
+  },
+  {
+    "key": "body_battery_low",
+    "label": "Body Battery low",
+    "unit": "score",
+    "category": "Recovery",
+    "decimals": 0,
+    "source_kind": "daily"
+  },
+  {
+    "key": "waking_respiration",
+    "label": "Waking respiration",
+    "unit": "br/min",
+    "category": "Respiration",
+    "decimals": 1,
+    "source_kind": "respiration"
+  },
+  {
+    "key": "sleep_respiration",
+    "label": "Sleep respiration",
+    "unit": "br/min",
+    "category": "Respiration",
+    "decimals": 1,
+    "source_kind": "respiration"
+  },
+  {
+    "key": "bedtime_hour",
+    "label": "Bedtime",
+    "unit": "clock",
+    "category": "Sleep",
+    "decimals": 1,
+    "source_kind": "sleep"
+  },
+  {
+    "key": "wake_hour",
+    "label": "Wake time",
+    "unit": "clock",
+    "category": "Sleep",
+    "decimals": 1,
+    "source_kind": "sleep"
+  },
+  {
+    "key": "moderate_minutes",
+    "label": "Moderate activity",
+    "unit": "min",
+    "category": "Movement",
+    "decimals": 0,
+    "source_kind": "daily"
+  },
+  {
+    "key": "vigorous_minutes",
+    "label": "Vigorous activity",
+    "unit": "min",
+    "category": "Movement",
+    "decimals": 0,
+    "source_kind": "daily"
+  },
+  {
+    "key": "intensity_minutes",
+    "label": "Weighted intensity",
+    "unit": "min",
+    "category": "Movement",
+    "decimals": 0,
+    "source_kind": "daily"
+  },
+  {
+    "key": "awake_stress",
+    "label": "Awake stress",
+    "unit": "score",
+    "category": "Stress",
+    "decimals": 0,
+    "source_kind": "daily"
+  },
+  {
+    "key": "sleep_stress",
+    "label": "Sleep stress",
+    "unit": "score",
+    "category": "Sleep",
+    "decimals": 1,
+    "source_kind": "sleep"
+  },
+  {
+    "key": "vo2_max",
+    "label": "Estimated VO₂ max",
+    "unit": "ml/kg/min",
+    "category": "Fitness",
+    "decimals": 1,
+    "source_kind": "training"
+  }
+]

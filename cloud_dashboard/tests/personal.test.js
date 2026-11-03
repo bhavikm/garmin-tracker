@@ -1,0 +1,176 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { localStore, localFile } from "../personal/local-store.js";
+import { seed, runOne, stmt } from "../personal/collector.js";
+import { serve } from "../personal/worker.js";
+import { garminClient, ApiFailure } from "../personal/garmin.js";
+
+async function setup(t) {
+  const path = await mkdtemp(join(tmpdir(), "garmin-synthetic-"));
+  const store = await localStore(path);
+  t.after(async () => {
+    store.close();
+    await rm(path, { recursive: true, force: true });
+  });
+  return { ...store, LOCAL: true, GARMIN_TIMEZONE: "Australia/Melbourne" };
+}
+test("official-only collection, original verification, gap semantics and replay", async (t) => {
+  const env = await setup(t),
+    day = "2026-10-20",
+    now = new Date("2026-10-22T00:00:00Z");
+  const client = {
+    async read(kind) {
+      if (kind === "activities")
+        return [
+          {
+            activityId: 42,
+            startTimeLocal: day + "T10:00:00",
+            distance: 1000,
+            duration: 360,
+          },
+        ];
+      if (kind === "file") return new Response(new Uint8Array([1, 2, 3]));
+      if (kind === "daily")
+        return {
+          calendarDate: day,
+          totalSteps: 0,
+          avgWakingRespirationValue: 12,
+          userProfileId: 9,
+        };
+      return null;
+    },
+  };
+  await seed(env.DB, day, day);
+  const work = () => runOne(env, { now, client, storeFile: localFile });
+  const results = await Promise.all([work(), work()]);
+  assert.ok(results.every((r) => r.status === "done"));
+  while ((await work()).status === "done") {}
+  await seed(env.DB, day, day);
+  assert.equal((await work()).status, "idle");
+  const page = await (
+    await serve(new Request("http://localhost/api/data"), env)
+  ).json();
+  assert.equal(page.days[0].steps, 0);
+  assert.equal(page.days[0].sleep_hours, null);
+  assert.equal(page.days[0].telemetry.stress, undefined);
+  assert.equal(page.days[0].activity_list_count, 1);
+  assert.equal(page.activities[0].distance_km, 1);
+  assert.equal(JSON.stringify(page).includes("userProfileId"), false);
+  assert.equal(
+    (
+      await stmt(
+        env.DB,
+        "SELECT count(*) AS n FROM originals WHERE bytes=3 AND object LIKE 'v1/files/%'",
+      ).first()
+    ).n,
+    1,
+  );
+});
+test("rate-limited day retains its previous complete data and pauses all streams", async (t) => {
+  const env = await setup(t),
+    day = "2026-10-20";
+  await seed(env.DB, day, day);
+  const ok = { read: async () => [] };
+  await runOne(env, { client: ok }); // activity list
+  await assert.rejects(
+    runOne(env, {
+      client: {
+        read: async () => {
+          throw new ApiFailure(429, 600);
+        },
+      },
+    }),
+    /429/,
+  );
+  assert.equal((await runOne(env, { client: ok })).status, "paused");
+  assert.equal(
+    (
+      await stmt(
+        env.DB,
+        "SELECT display FROM samples WHERE kind='activities'",
+      ).first()
+    ).display,
+    "[]",
+  );
+  assert.equal(
+    (
+      await stmt(
+        env.DB,
+        "SELECT count(*) AS n FROM jobs WHERE error IS NOT NULL AND done=0",
+      ).first()
+    ).n,
+    1,
+  );
+});
+test("official login supports plain bearer, refreshes once and rejects incomplete pagination", async () => {
+  let tokens = 0,
+    fetches = 0;
+  const client = garminClient("synthetic", async (url, init) => {
+    assert.equal(init.redirect, "manual");
+    if (init.method === "POST") return new Response("token-" + ++tokens);
+    if (++fetches === 1) return new Response(null, { status: 401 });
+    return Response.json(
+      Array.from({ length: 100 }, (_, i) => ({
+        activityId: i + 1,
+        startTimeLocal: "2026-10-20T00:00:00",
+      })),
+    );
+  });
+  await assert.rejects(
+    client.read("activities", "2026-10-20"),
+    /Invalid activity page/,
+  );
+  assert.equal(tokens, 2);
+});
+
+test("first run, missed schedules, and bounded history filling", async (t) => {
+  const { seedRecent, seedBackfill } = await import("../personal/collector.js");
+  const env = await setup(t),
+    start = new Date("2026-10-01T12:00:00Z"),
+    later = new Date("2026-10-20T12:00:00Z");
+  await seedRecent(env, start);
+  await seedRecent(env, start);
+  assert.equal(
+    (await stmt(env.DB, "SELECT count(*) AS n FROM jobs").first()).n,
+    42,
+  );
+  await seedRecent(env, later);
+  await seedBackfill(env, later);
+  assert.equal(
+    (
+      await stmt(
+        env.DB,
+        "SELECT count(*) AS n FROM jobs WHERE key='2026-10-02'",
+      ).first()
+    ).n,
+    6,
+  );
+  assert.equal(
+    (
+      await stmt(
+        env.DB,
+        "SELECT count(*) AS n FROM jobs WHERE key='2026-10-03'",
+      ).first()
+    ).n,
+    0,
+  );
+});
+
+test("missing credentials block every hosted path", async () => {
+  const { default: worker } = await import("../personal/worker.js");
+  for (const path of [
+    "/",
+    "/api/data",
+    "/api/data?after=2026-09-01",
+    "/app.js",
+    "/v1/json/test",
+  ])
+    assert.equal(
+      (await worker.fetch(new Request("https://test.invalid" + path), {}))
+        .status,
+      403,
+    );
+});

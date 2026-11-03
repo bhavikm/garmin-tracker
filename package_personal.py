@@ -1,0 +1,63 @@
+"""Create a clean source distribution from an explicit list of public template files."""
+
+import argparse
+import json
+import zipfile
+from pathlib import Path
+
+from setup_personal import ROOT
+
+FILES = [
+    "archive_io.py",
+    "report_metrics.py",
+    "personal_report.py",
+    "personal_transfer.py",
+    "setup_personal.py",
+    "dashboard_static/index.html",
+    "dashboard_static/app.js",
+    "dashboard_static/style.css",
+    "dashboard_static/insights.js",
+    "dashboard_static/summary.js",
+    "cloud_dashboard/worker.js",
+    "cloud_dashboard/package-lock.json",
+    "cloud_dashboard/personal/collector.js",
+    "cloud_dashboard/personal/garmin.js",
+    "cloud_dashboard/personal/local-store.js",
+    "cloud_dashboard/personal/local.js",
+    "cloud_dashboard/personal/metrics.json",
+    "cloud_dashboard/personal/projection.js",
+    "cloud_dashboard/personal/view.js",
+    "cloud_dashboard/personal/worker.js",
+    "cloud_dashboard/personal/transfer-objects.js",
+    "cloud_dashboard/personal/wrangler.json",
+    "cloud_dashboard/personal/migrations/0001_archive.sql",
+    "cloud_dashboard/tests/personal.test.js",
+    "cloud_dashboard/tests/personal-runtime.mjs",
+    "tests/test_personal_archive.py",
+]
+
+
+def build(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    package = json.loads((ROOT / "cloud_dashboard/package.json").read_text())
+    package["scripts"] = {
+        "test": "node --test tests/personal.test.js",
+        "test:runtime": "node tests/personal-runtime.mjs",
+        "check": "wrangler deploy --config personal/wrangler.json --dry-run",
+    }
+    with zipfile.ZipFile(path, "x", compression=zipfile.ZIP_DEFLATED) as out:
+        for name in FILES:
+            out.write(ROOT / name, name)
+        out.writestr("cloud_dashboard/package.json", json.dumps(package, indent=2) + "\n")
+        out.writestr(
+            ".gitignore",
+            "data/\n.env*\n*.sqlite*\n*.db\n*.fit\n*.zip\nnode_modules/\n.wrangler/\n.dev.vars*\nwrangler.*.local.json\n__pycache__/\n.pytest_cache/\n",
+        )
+        out.write(ROOT / "docs/PERSONAL_API.md", "README.md")
+    print(path)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    build(parser.parse_args().output)

@@ -373,7 +373,7 @@
       custom: "Custom range",
     }[state.period];
     $("slice-note").textContent =
-      `${rangeName} · ${plural(rows.length, "eligible day")} · ${state.partial ? "Partial days included" : "Partial days excluded"} · Melbourne dates`;
+      `${rangeName} · ${plural(rows.length, "eligible day")} · ${state.partial ? "Partial days included" : "Partial days excluded"} · ${escapeHTML(archive.timezone)} dates`;
     $("activity-count").textContent = number.format(
       filteredActivities(false).length,
     );
@@ -706,7 +706,9 @@
     const history = archive.hourly_history || {};
     $("hourly-scope").textContent = recorded.length
       ? `Available hourly records: ${rangeText(recorded[0], recorded.at(-1))} · gaps may occur`
-      : "Hourly records have not been prepared for this archive.";
+      : archive.provider === "personal"
+        ? "The Personal API does not provide the all-day stress samples for this chart."
+        : "Hourly records have not been prepared for this archive.";
     $("prepare-hourly").hidden = !history.available || history.files > 0;
     $("prepare-hourly").disabled = preparingHourly;
     $("prepare-hourly").textContent = preparingHourly
@@ -1179,13 +1181,18 @@
     const mins = (v) => (isValue(v) ? `${v.toFixed(1)} min` : "—");
     return `<details class="swim-details"><summary>Swim detail · ${s.pool_length_m ? `${escapeHTML(s.pool_length_m)} m pool` : "pool unknown"}</summary><dl>${Object.entries(
       {
-        "Active time": mins(s.active_minutes),
+        ...(s.source === "activity_summary"
+          ? { "Moving time": mins(s.moving_minutes) }
+          : { "Active time": mins(s.active_minutes) }),
         "Timer time": mins(s.timer_minutes),
         "Elapsed time": mins(s.elapsed_minutes),
         "Rest / pauses": mins(s.rest_minutes),
         "Active pace": pace(s.active_pace_seconds_100m),
         SWOLF: s.swolf ?? "—",
-        Source: "Matched FIT session",
+        Source:
+          s.source === "activity_summary"
+            ? "Garmin activity summary"
+            : "Matched FIT session",
       },
     )
       .map(([k, v]) => `<dt>${k}</dt><dd>${escapeHTML(v)}</dd>`)
@@ -1202,7 +1209,7 @@
       pools.length === 1 &&
       detailed.every((a) => a.swim.pool_length_m === pools[0]);
     $("swim-note").textContent =
-      `${detailed.length}/${swims.length} swims have matched FIT detail. ${samePool ? `${pools[0]} m pool; session distances may differ.` : "Choose a pool length to compare active pace and SWOLF within the same pool size."}`;
+      `${detailed.length}/${swims.length} swims have ${archive.provider === "personal" ? "activity summary detail" : "matched FIT detail"}. ${samePool ? `${pools[0]} m pool; session distances may differ.` : "Choose a pool length to compare active pace and SWOLF within the same pool size."}`;
     const values = (key) => detailed.map((a) => a.swim[key]).filter(isValue);
     const active = values("active_minutes"),
       paces = values("active_pace_seconds_100m"),
@@ -1313,7 +1320,7 @@
       fresh.cache_only;
     $("freshness-dot").classList.toggle("warning", Boolean(problems));
     $("freshness-label").textContent = fresh.stale
-      ? "Cloud collection is overdue"
+      ? "Collection is overdue"
       : fresh.cache_only || fresh.refresh_error
         ? "Showing the local cache"
         : fresh.publication_stale
@@ -1322,8 +1329,13 @@
             ? "Your private cloud archive"
             : "Your local archive";
     const fields = [
-      ["R2 archive checked", formatTimestamp(fresh.checked_at)],
-      ["Last cloud collection", formatTimestamp(fresh.cloud_last_success_at)],
+      [
+        archive.provider === "personal"
+          ? "Archive checked"
+          : "R2 archive checked",
+        formatTimestamp(fresh.checked_at),
+      ],
+      ["Last collection", formatTimestamp(fresh.cloud_last_success_at)],
       [
         "Collection age",
         isValue(fresh.cloud_success_age_hours)
@@ -1340,7 +1352,7 @@
         fresh.stale
           ? "Stale / overdue"
           : fresh.cloud_last_success_at
-            ? "Recent cloud collection"
+            ? "Recent collection"
             : "No successful collection timestamp",
       ],
     ];
@@ -1383,7 +1395,7 @@
     $("status").textContent = fresh.refresh_error
       ? `Refresh unavailable; showing cached data. ${fresh.refresh_error}`
       : fresh.stale
-        ? "The last cloud collection is overdue. See collection details below for freshness and gaps."
+        ? "The last collection is overdue. See collection details below for freshness and gaps."
         : fresh.publication_stale
           ? "The dashboard update is overdue. The last published view is shown below."
           : fresh.cache_only
@@ -1517,6 +1529,24 @@
         await readResponse(response),
         response.headers.get("X-Dashboard-Served-At"),
       );
+      while (payload.provider === "personal" && payload.next) {
+        const cursor = payload.next;
+        const page = await readResponse(
+          await fetch("/api/data?after=" + encodeURIComponent(cursor), {
+            cache: "no-store",
+            credentials: "same-origin",
+          }),
+        );
+        if (page.next && page.next <= cursor)
+          throw new Error("Invalid archive page.");
+        payload.days.push(...page.days);
+        payload.activities.push(...page.activities);
+        payload.next = page.next;
+      }
+      if (payload.provider === "personal")
+        payload.activities.sort(
+          (a, b) => b.day.localeCompare(a.day) || b.id.localeCompare(a.id),
+        );
       const validRange =
         (validDay(payload.range?.start) && validDay(payload.range?.end)) ||
         (payload.range?.start === null && payload.range?.end === null);
@@ -1567,9 +1597,13 @@
     $("refresh").classList.add("busy");
     $("refresh").querySelector("span").textContent = "Refreshing archive…";
     $("status").className = "status-panel";
-    $("status").textContent = "Checking R2 for the latest stored data…";
+    $("status").textContent =
+      "Checking the archive for the latest stored data…";
     try {
-      if (archive?.delivery?.mode !== "cloud")
+      if (
+        archive?.delivery?.mode !== "cloud" &&
+        archive?.provider !== "personal"
+      )
         await readResponse(
           await fetch("/api/refresh", {
             method: "POST",

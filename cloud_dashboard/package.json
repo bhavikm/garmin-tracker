@@ -5,8 +5,15 @@
   "scripts": {
     "test": "node --test tests/*.test.js",
     "check": "wrangler deploy --dry-run --outdir ../data/cloud-dashboard-work/worker-build",
-    "deploy": "wrangler deploy --config wrangler.local.json"
+    "deploy": "wrangler deploy --config wrangler.local.json",
+    "test:runtime": "node tests/personal-runtime.mjs"
   },
-  "dependencies": { "jose": "6.2.13" },
-  "devDependencies": { "wrangler": "4.151.3" }
+  "dependencies": {
+    "jose": "6.2.13"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261019.1-beta",
+    "wrangler": "4.151.3"
+  }
 }
