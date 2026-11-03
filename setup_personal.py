@@ -42,45 +42,88 @@ def template(zone):
     return config
 
 
-def schedule():
-    label = "org.garmin-personal.sync"
+CLOCK_TIME = r"(?:[01][0-9]|2[0-3]):[0-5][0-9]"
+
+
+def schedule_time(value):
+    if not re.fullmatch(CLOCK_TIME, value):
+        raise argparse.ArgumentTypeError("use a 24-hour time from 00:00 to 23:59 (HH:MM)")
+    return value
+
+
+DEFAULT_SCHEDULE_TIME = "04:00"
+
+
+def schedule(at=DEFAULT_SCHEDULE_TIME, *, label="org.garmin-personal.sync", argv=None):
+    hour, minute = map(int, schedule_time(at).split(":"))
+    if argv is None:
+        argv = [NODE, str(LOCAL), "daily-sync"]
     if sys.platform == "darwin":
         path = Path.home() / "Library/LaunchAgents" / (label + ".plist")
         path.parent.mkdir(parents=True, exist_ok=True)
         data = plistlib.dumps(
             {
                 "Label": label,
-                "ProgramArguments": [NODE, str(LOCAL), "sync"],
-                "StartInterval": 3600,
-                "RunAtLoad": True,
+                "ProgramArguments": argv,
+                "StartCalendarInterval": {"Hour": hour, "Minute": minute},
             }
         )
-        if path.exists() and path.read_bytes() != data:
-            raise SystemExit(
-                "A different schedule exists with this label. Inspect it before reinstalling."
-            )
-        path.write_bytes(data)
+        previous = path.read_bytes() if path.exists() else None
+        changed = previous != data
+        if previous is not None and changed:
+            old = plistlib.loads(previous)
+            old_time = old.pop("StartCalendarInterval", None)
+            if (
+                old != {"Label": label, "ProgramArguments": argv}
+                or not isinstance(old_time, dict)
+                or set(old_time) != {"Hour", "Minute"}
+            ):
+                raise SystemExit(
+                    "A different schedule exists with this label. Inspect it before reinstalling."
+                )
         target = f"gui/{os.getuid()}"
-        if subprocess.run(
-            ["launchctl", "print", target + "/" + label], check=False, capture_output=True
-        ).returncode:
+        service = target + "/" + label
+        loaded = (
+            subprocess.run(
+                ["launchctl", "print", service], check=False, capture_output=True
+            ).returncode
+            == 0
+        )
+        if changed and loaded:
+            if previous is None:
+                raise SystemExit("Another loaded job already uses this label.")
+            run(["launchctl", "bootout", service])
+        if changed:
+            path.write_bytes(data)
+        if changed or not loaded:
             run(["launchctl", "bootstrap", target, str(path)])
     elif sys.platform.startswith("linux"):
         directory = Path.home() / ".config/systemd/user"
         directory.mkdir(parents=True, exist_ok=True)
         # JSON quoting here escapes whitespace and quotes in absolute paths for ExecStart.
-        for ext, content in {
-            "service": "[Service]\nType=oneshot\nExecStart="
-            + " ".join(json.dumps(s.replace("%", "%%")) for s in [NODE, str(LOCAL), "sync"])
-            + "\n",
-            "timer": "[Timer]\nOnCalendar=hourly\nPersistent=true\n[Install]\nWantedBy=timers.target\n",
-        }.items():
-            path = directory / f"{label}.{ext}"
-            if path.exists() and path.read_text() != content:
-                raise SystemExit("Another schedule already uses this name.")
-            path.write_text(content)
+        service = directory / (label + ".service")
+        timer = directory / (label + ".timer")
+        command = " ".join(json.dumps(s.replace("%", "%%")) for s in argv)
+        service_text = f"[Service]\nType=oneshot\nExecStart={command}\n"
+        timer_template = (
+            "[Timer]\nOnCalendar=*-*-* {}:00\nPersistent=true\n[Install]\nWantedBy=timers.target\n"
+        )
+        previous = timer.read_text() if timer.exists() else None
+        if service.exists() and service.read_text() != service_text:
+            raise SystemExit("Another service already uses this name.")
+        if previous is not None and (
+            not service.exists()
+            or not re.fullmatch(
+                re.escape(timer_template).replace(re.escape("{}"), CLOCK_TIME), previous
+            )
+        ):
+            raise SystemExit("Another timer already uses this name.")
+        service.write_text(service_text)
+        timer.write_text(timer_template.format(at))
         run(["systemctl", "--user", "daemon-reload"])
         run(["systemctl", "--user", "enable", "--now", label + ".timer"])
+        if previous is not None and previous != timer_template.format(at):
+            run(["systemctl", "--user", "restart", label + ".timer"])
     else:
         raise SystemExit("Automatic scheduling supports macOS and Linux user sessions.")
 
@@ -101,9 +144,9 @@ def local(args, zone):
         with tempfile.NamedTemporaryFile("w", dir=config.parent, delete=False) as f:
             f.write(f"GARMIN_PERSONAL_API_KEY={personal_key()}\nGARMIN_TIMEZONE={zone}\n")
         os.replace(f.name, config)
-    run([NODE, str(LOCAL), "sync"])
     if args.schedule:
-        schedule()
+        schedule(args.schedule_time or DEFAULT_SCHEDULE_TIME)
+    run([NODE, str(LOCAL), "daily-sync" if args.schedule else "sync"])
     if args.serve:
         run([NODE, str(LOCAL), "serve"])
     else:
@@ -245,6 +288,12 @@ def main():
     p.add_argument("mode", choices=("local", "cloud"))
     p.add_argument("--timezone", default=None)
     p.add_argument("--schedule", action="store_true")
+    p.add_argument(
+        "--schedule-time",
+        type=schedule_time,
+        metavar="HH:MM",
+        help=f"Local daily sync time, in 24-hour machine time (default: {DEFAULT_SCHEDULE_TIME}). Use with local --schedule.",
+    )
     p.add_argument("--serve", action="store_true")
     p.add_argument("--rotate-key", action="store_true")
     p.add_argument("--collector-only", action="store_true")
@@ -256,6 +305,8 @@ def main():
     for name in ("account-id", "name", "issuer", "audience", "owner"):
         p.add_argument("--" + name)
     args = p.parse_args()
+    if args.schedule_time is not None and (args.mode != "local" or not args.schedule):
+        p.error("--schedule-time requires local --schedule")
     install_deps()
     zone = (
         args.timezone

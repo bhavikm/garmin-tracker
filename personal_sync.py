@@ -1,0 +1,277 @@
+"""Incrementally merge Personal API measurements and immutable originals in either direction."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import sys
+import tempfile
+from contextlib import ExitStack, closing
+from pathlib import Path
+
+from personal_transfer import OBJECT, SCHEMA, digest, export_index, transfer_objects, wrangler
+from setup_personal import DEFAULT_SCHEDULE_TIME, NODE, schedule, schedule_time
+
+
+def object_path(root, key):
+    if not OBJECT.fullmatch(key):
+        raise ValueError("Unexpected archive object key")
+    directory = root / "objects"
+    path = directory / key
+    if not path.resolve().is_relative_to(directory.resolve()):
+        raise ValueError("Object path escapes archive")
+    return path
+
+
+def statements(delta):
+    # Quote values with SQLite itself. Input strings may contain quotes or line breaks.
+    for key, sha, size in delta.execute(
+        "SELECT quote(object),quote(sha256),quote(bytes) FROM originals"
+    ):
+        yield (
+            f"INSERT INTO originals SELECT {key},{sha},{size} WHERE NOT EXISTS "
+            f"(SELECT 1 FROM originals WHERE object={key} AND sha256={sha} AND bytes={size});"
+        )
+    for row in delta.execute("SELECT quote(kind),quote(key),quote(object) FROM revisions"):
+        yield f"INSERT OR IGNORE INTO revisions VALUES({','.join(row)});"
+    for row in delta.execute(
+        "SELECT quote(kind),quote(key),quote(fetched),quote(object),quote(display) FROM samples"
+    ):
+        yield (
+            f"INSERT INTO samples VALUES({','.join(row)}) ON CONFLICT(kind,key) DO UPDATE SET "
+            "fetched=excluded.fetched,object=excluded.object,display=excluded.display "
+            "WHERE (excluded.fetched,excluded.object,excluded.display) > "
+            "(samples.fetched,samples.object,samples.display);"
+        )
+
+
+def validate_config(config):
+    cfg = json.loads(config.read_text())
+    # Require explicit bindings. A machine's current Wrangler account is never a destination.
+    if not (
+        re.fullmatch("[a-f0-9]{32}", cfg.get("account_id", ""))
+        and any(
+            x.get("binding") == "DB" and x.get("database_id") for x in cfg.get("d1_databases", [])
+        )
+        and any(
+            x.get("binding") == "ARCHIVE" and x.get("bucket_name")
+            for x in cfg.get("r2_buckets", [])
+        )
+    ):
+        raise ValueError(
+            "Specify an installation config with explicit account, DB and ARCHIVE bindings"
+        )
+
+
+def sync_objects(direction, config, work):
+    key_id = os.getenv("GARMIN_SYNC_R2_ACCESS_KEY_ID")
+    secret = os.getenv("GARMIN_SYNC_R2_SECRET_ACCESS_KEY")
+    if not (key_id or secret):
+        return transfer_objects(direction, config, work)
+    if not (key_id and secret):
+        raise ValueError("Both Garmin sync R2 credentials are required")
+    try:
+        import boto3
+        from botocore.exceptions import ClientError
+    except ImportError:
+        raise SystemExit("Install boto3 in this Python environment for direct R2 sync.") from None
+    cfg = json.loads(config.read_text())
+    bucket = next(b["bucket_name"] for b in cfg["r2_buckets"] if b["binding"] == "ARCHIVE")
+    client = boto3.client(
+        "s3",
+        endpoint_url=f"https://{cfg['account_id']}.r2.cloudflarestorage.com",
+        region_name="auto",
+        aws_access_key_id=key_id,
+        aws_secret_access_key=secret,
+    )
+    with closing(sqlite3.connect(work / "archive.sqlite")) as db:
+        for key, sha, size in db.execute("SELECT object,sha256,bytes FROM originals"):
+            path = object_path(work, key)
+            if direction == "put":
+                # Conditional PUT prevents retries or overlapping syncs from replacing original bytes.
+                with path.open("rb") as content:
+                    try:
+                        client.put_object(
+                            Bucket=bucket,
+                            Key=key,
+                            Body=content,
+                            ContentLength=size,
+                            IfNoneMatch="*",
+                        )
+                    except ClientError as exc:
+                        if exc.response["ResponseMetadata"]["HTTPStatusCode"] != 412:
+                            raise
+            response = client.get_object(Bucket=bucket, Key=key)
+            with closing(response["Body"]) as body:
+                if response["ContentLength"] != size:
+                    raise ValueError("Remote original size mismatch")
+                if direction == "get":
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with path.open("xb") as output:
+                        shutil.copyfileobj(body, output)
+                elif hashlib.file_digest(body, "sha256").hexdigest() != sha:
+                    raise ValueError("Uploaded original checksum mismatch")
+
+
+def sync_archive(direction, root, config):
+    validate_config(config)
+    pushing = direction == "push"
+    if pushing and not (root / "archive.sqlite").is_file():
+        raise ValueError("Local source archive does not exist")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Use the destination filesystem for atomic installation of downloaded objects.
+    with tempfile.TemporaryDirectory(dir=root) as tmp, ExitStack() as stack:
+        work = Path(tmp)
+
+        def connect(path):
+            return stack.enter_context(closing(sqlite3.connect(path, timeout=30, uri=True)))
+
+        cloud_path = work / "cloud.sqlite"
+        export_index(config, connect(cloud_path), work / "index.sql")
+        local_path = root / "archive.sqlite"
+        local = (
+            connect(local_path.resolve().as_uri() + "?mode=ro") if pushing else connect(local_path)
+        )
+        if not pushing:
+            local.executescript(SCHEMA.read_text())
+        local_snapshot = work / "local.sqlite"
+        local.backup(connect(local_snapshot))
+        delta = connect(work / "archive.sqlite")
+        delta.executescript(SCHEMA.read_text())
+        src, dst = (local_snapshot, cloud_path) if pushing else (cloud_path, local_snapshot)
+        delta.execute("ATTACH DATABASE ? AS src", (str(src),))
+        delta.execute("ATTACH DATABASE ? AS dst", (str(dst),))
+        if delta.execute(
+            "SELECT 1 FROM src.originals s JOIN dst.originals d USING(object) "
+            "WHERE s.sha256!=d.sha256 OR s.bytes!=d.bytes LIMIT 1"
+        ).fetchone():
+            raise ValueError("Conflicting original in destination")
+        delta.executescript("""
+            INSERT INTO originals SELECT * FROM src.originals EXCEPT SELECT * FROM dst.originals;
+            INSERT INTO revisions SELECT * FROM src.revisions EXCEPT SELECT * FROM dst.revisions;
+            INSERT INTO samples SELECT s.* FROM src.samples s LEFT JOIN dst.samples d USING(kind,key)
+            WHERE s.kind!='file_download' AND (d.kind IS NULL OR
+              (s.fetched,s.object,s.display)>(d.fetched,d.object,d.display));
+        """)
+        if delta.execute(
+            "SELECT object FROM (SELECT object FROM samples UNION SELECT object FROM revisions) "
+            "EXCEPT SELECT object FROM src.originals LIMIT 1"
+        ).fetchone():
+            raise ValueError("Source references a missing original")
+        counts = {
+            t: delta.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+            for t in ("originals", "revisions", "samples")
+        }
+        if counts["originals"]:
+            objects = delta.execute("SELECT object,sha256,bytes FROM originals")
+            if pushing:
+                # Point the transfer helper at immutable, verified local files.
+                for key, sha, size in objects:
+                    path = object_path(root, key)
+                    if path.stat().st_size != size or digest(path) != sha:
+                        raise ValueError("Local original checksum mismatch")
+                    target = object_path(work, key)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    os.link(path, target)
+                sync_objects("put", config, work)
+            else:
+                sync_objects("get", config, work)
+                for key, sha, size in objects:
+                    path = object_path(work, key)
+                    if path.stat().st_size != size or digest(path) != sha:
+                        raise ValueError("Downloaded original checksum mismatch")
+                    target = object_path(root, key)
+                    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    try:
+                        os.link(path, target)
+                    except FileExistsError:
+                        if digest(target) != sha:
+                            raise ValueError("Local original conflicts with download") from None
+        if any(counts.values()):
+            if pushing:
+                sql = work / "merge.sql"
+                with sql.open("w") as f:
+                    for statement in statements(delta):
+                        print(statement, file=f)
+                wrangler(config, "d1", "execute", "DB", "--remote", "--file", str(sql), "--yes")
+            else:
+                with local:
+                    for statement in statements(delta):
+                        local.execute(statement)
+        return counts
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("direction", choices=("push", "pull"))
+    parser.add_argument(
+        "--local", type=Path, default=Path(__file__).resolve().parent / "data/personal"
+    )
+    parser.add_argument(
+        "--config", required=True, type=Path, help="Wrangler config for the same owner's archive"
+    )
+    parser.add_argument(
+        "--schedule", action="store_true", help="Register a daily background sync on this computer"
+    )
+    parser.add_argument("--schedule-time", type=schedule_time, metavar="HH:MM")
+    parser.add_argument(
+        "--credentials-file",
+        type=Path,
+        help="Private JSON file with Cloudflare sync credentials for unattended use",
+    )
+    args = parser.parse_args()
+    if args.credentials_file:
+        args.credentials_file = args.credentials_file.resolve(strict=True)
+        if args.credentials_file.stat().st_mode & 0o077:
+            parser.error("--credentials-file must be private (chmod 600)")
+        values = json.loads(args.credentials_file.read_text())
+        allowed = {
+            "CLOUDFLARE_API_TOKEN",
+            "GARMIN_SYNC_R2_ACCESS_KEY_ID",
+            "GARMIN_SYNC_R2_SECRET_ACCESS_KEY",
+            "CLOUDFLARE_ACCESS_CLIENT_ID",
+            "CLOUDFLARE_ACCESS_CLIENT_SECRET",
+        }
+        if not isinstance(values, dict) or any(
+            k not in allowed or not isinstance(v, str) or not v for k, v in values.items()
+        ):
+            parser.error("Unexpected credentials-file contents")
+        os.environ.update(values)
+    if args.schedule_time and not args.schedule:
+        parser.error("--schedule-time requires --schedule")
+    root, config = args.local.resolve(), args.config.resolve(strict=True)
+    if args.schedule:
+        validate_config(config)
+        if args.direction == "push" and not (root / "archive.sqlite").is_file():
+            parser.error("local source archive does not exist")
+        if not NODE:
+            parser.error("Node is required for scheduled archive sync")
+        identifier = hashlib.sha256(os.fsencode(root) + b"\0" + os.fsencode(config)).hexdigest()[
+            :12
+        ]
+        label = f"org.garmin-personal.{args.direction}.{identifier}"
+        argv = [
+            "/usr/bin/env",
+            "PATH=" + str(Path(NODE).parent) + ":" + os.defpath,
+            sys.executable,
+            str(Path(__file__).resolve()),
+            args.direction,
+            "--local",
+            str(root),
+            "--config",
+            str(config),
+        ]
+        if args.credentials_file:
+            argv.extend(["--credentials-file", str(args.credentials_file)])
+        schedule(args.schedule_time or DEFAULT_SCHEDULE_TIME, label=label, argv=argv)
+        print(f"Installed {label} for {args.schedule_time or DEFAULT_SCHEDULE_TIME} local time.")
+    else:
+        print(json.dumps(sync_archive(args.direction, root, config)))
+
+
+if __name__ == "__main__":
+    main()

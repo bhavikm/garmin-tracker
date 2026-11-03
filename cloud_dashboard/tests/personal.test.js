@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { localStore, localFile } from "../personal/local-store.js";
 import { seed, runOne, stmt } from "../personal/collector.js";
+import { drainDaily } from "../personal/local-daily.js";
 import { serve } from "../personal/worker.js";
 import { garminClient, ApiFailure } from "../personal/garmin.js";
 
@@ -174,3 +175,64 @@ test("missing credentials block every hosted path", async () => {
       403,
     );
 });
+
+test("daily run retries a transient failure after finishing other ready jobs", async (t) => {
+  const env = await setup(t);
+  const day = "2026-10-20";
+  await seed(env.DB, day, day);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(day) });
+  const calls = [],
+    waits = [];
+  const client = {
+    async read(kind) {
+      calls.push(kind);
+      if (calls.length === 1) throw new ApiFailure(503);
+      return kind === "activities" ? [] : null;
+    },
+  };
+  const completed = await drainDaily(env, { client }, async (ms) => {
+    waits.push(ms);
+    t.mock.timers.tick(ms);
+  });
+  assert.equal(completed, 6);
+  assert.deepEqual(waits, [120000]);
+  assert.equal(calls[0], calls.at(-1));
+  assert.equal(new Set(calls.slice(0, -1)).size, 6);
+});
+
+for (const [label, code, retryAfter, expectedWaits] of [
+  ["long rate limit", 429, 1800, []],
+  ["repeated server error", 503, 0, [120000, 240000]],
+]) {
+  test("daily run preserves pending work after " + label, async (t) => {
+    const env = await setup(t);
+    const day = "2026-10-20";
+    await stmt(
+      env.DB,
+      "INSERT INTO jobs(kind,key,cycle) VALUES('daily',?,?)",
+      day,
+      day,
+    ).run();
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse(day) });
+    const waits = [];
+    const completed = await drainDaily(
+      env,
+      {
+        client: {
+          read() {
+            throw new ApiFailure(code, retryAfter);
+          },
+        },
+      },
+      async (ms) => {
+        waits.push(ms);
+        t.mock.timers.tick(ms);
+      },
+    );
+    assert.equal(completed, 0);
+    assert.deepEqual(waits, expectedWaits);
+    const job = await stmt(env.DB, "SELECT done,available FROM jobs").first();
+    assert.equal(job.done, 0);
+    assert.ok(job.available > Date.now());
+  });
+}

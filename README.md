@@ -10,9 +10,11 @@ With Node.js 24+, npm and Python 3.12, run this from the checkout:
 python3 setup_personal.py local --serve
 ```
 
-Create a key in [Garmin Connect](https://connect.garmin.com/app/settings/personalApiToken). The installer prompts privately for the key, collects seven recent calendar dates and serves the dashboard on loopback. Add `--schedule` to register a macOS or Linux user schedule. [Personal API setup, cloud deployment and backup](docs/PERSONAL_API.md)
+Create a key in [Garmin Connect](https://connect.garmin.com/app/settings/personalApiToken). The installer prompts privately for the key, collects seven recent calendar dates and serves the dashboard on loopback. Add `--schedule` for daily sync at 4:00 am local time on macOS or Linux. Use `--schedule --schedule-time 06:30` to choose another time. [Personal API setup, cloud deployment and backup](docs/PERSONAL_API.md)
 
 To assemble a source-only copy for another owner, run `python3 package_personal.py data/releases/garmin-personal.zip` and share the resulting ZIP. Each owner provisions their own credentials.
+
+Use `personal_sync.py push` or `pull` to sync an existing local and cloud archive once or on a daily timer. [Archive sync commands](docs/PERSONAL_API.md#sync-local-and-cloud-archives)
 
 ## Existing archive
 

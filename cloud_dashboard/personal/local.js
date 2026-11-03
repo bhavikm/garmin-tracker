@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { garminClient, calendarDay, offsetDay, validDay } from "./garmin.js";
 import { seed, seedRecent, seedBackfill, runOne, stmt } from "./collector.js";
 import { localStore, localFile, localVerify } from "./local-store.js";
+import { drainDaily } from "./local-daily.js";
 import { serve } from "./worker.js";
 
 process.umask(0o077);
@@ -33,7 +34,7 @@ async function main() {
     GARMIN_PERSONAL_API_KEY: process.env.GARMIN_PERSONAL_API_KEY,
   };
   try {
-    if (command === "sync") {
+    if (command === "sync" || command === "daily-sync") {
       const client = garminClient(env.GARMIN_PERSONAL_API_KEY);
       const today = calendarDay(new Date(), zone);
       if (from) {
@@ -48,17 +49,18 @@ async function main() {
           await seed(env.DB, day, today);
       } else await seedRecent(env, new Date());
       if (!from) await seedBackfill(env, new Date());
+      const options = { client, storeFile: localFile, checkFile: localVerify };
       let completed = 0;
-      for (;;) {
-        const r = await runOne(env, {
-          client,
-          storeFile: localFile,
-          checkFile: localVerify,
-        });
-        if (r.status === "idle") break;
-        if (r.status === "paused")
-          throw new Error("Garmin requests paused after upstream error");
-        completed++;
+      if (command === "daily-sync") {
+        completed = await drainDaily(env, options);
+      } else {
+        for (;;) {
+          const r = await runOne(env, options);
+          if (r.status === "idle") break;
+          if (r.status === "paused")
+            throw new Error("Garmin requests paused after upstream error");
+          completed++;
+        }
       }
       const remaining = await stmt(
         env.DB,

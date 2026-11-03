@@ -10,7 +10,7 @@ Use Python 3.12, Node 24+ and npm. From a clean checkout:
 python3 setup_personal.py local --serve
 ```
 
-The installer uses pinned npm dependencies, prompts for a masked Garmin key and writes private settings under the ignored data directory. It detects the machine timezone or accepts `--timezone Europe/Berlin`. Add `--schedule` to install a per-user hourly macOS launchd or Linux systemd timer. Scheduled collection checks the last seven dates once per local day and retries available work. On Linux the user service manager must be running. The dashboard server runs while its command is open. Windows users can run the CLI manually.
+The installer uses pinned npm dependencies, prompts for a masked Garmin key and writes private settings under the ignored data directory. It detects the machine timezone or accepts `--timezone Europe/Berlin`. Add `--schedule` to install a per-user macOS launchd or Linux systemd timer for 4:00 am in the computer’s local timezone. Choose or change the daily time by running `python3 setup_personal.py local --schedule --schedule-time 06:30` (24-hour HH:MM). A scheduled run checks the last seven dates, continues other eligible jobs after a failure, and waits up to ten minutes in total for retries. Longer backoffs carry over to the next run. To replace an older hourly schedule, unload and remove the old tracker service definition before rerunning setup. On Linux the user service manager must be running. The dashboard server runs while its command is open. Windows users can run the CLI manually.
 
 ```sh
 node cloud_dashboard/personal/local.js sync
@@ -46,6 +46,25 @@ For automatic Access configuration, supply the prompted Cloudflare setup token w
 The template runs one queued unit every ten minutes. The first week populates gradually. Recent dates have priority. To backfill older dates in Cloudflare, set the non-secret `GARMIN_HISTORY_START` in the installation’s Wrangler config and redeploy. Each job archives its source before updating D1. If one fails, successful streams stay readable. A 429 delays all further requests. Revoked credentials pause collection for an hour before retrying. Inspect Workers logs and query D1 for counts grouped by kind, done and error. Logs contain operational status only. Original files are streamed, hashed and read back on both runtimes.
 
 R2 Standard includes monthly allowances and bills excess usage. Account-wide quotas matter for shared accounts. Inspect storage, requests and scheduled CPU after initial backfill. [R2 pricing](https://developers.cloudflare.com/r2/pricing/) · [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
+
+## Sync local and cloud archives
+
+Run these commands on the computer holding the local archive. Select two installations for **the same Garmin owner**. The config selects the Cloudflare account, D1 database and private R2 bucket. The default local directory is `data/personal`; use `--local PATH` to select a different one.
+
+```sh
+# One-off local to cloud
+python3 personal_sync.py push --config cloud_dashboard/personal/wrangler.NAME.local.json
+
+# One-off cloud to local (can initialize an empty local archive)
+python3 personal_sync.py pull --config cloud_dashboard/personal/wrangler.NAME.local.json
+
+# Schedule either direction. This example pulls at 05:30 each day.
+python3 personal_sync.py pull --config cloud_dashboard/personal/wrangler.NAME.local.json --schedule --schedule-time 05:30
+```
+
+`--schedule` installs a daily macOS or Linux user job. Its default time is **04:00** on the computer’s clock. Rerun with a new time to change that direction’s timer. Each direction and archive pair has a separate service label, printed during installation. For unattended operation pass `--credentials-file /absolute/private/path/sync.json` when installing the schedule. Use a mode-600 JSON object outside Git. Only its path is stored in the scheduler definition. Set `CLOUDFLARE_API_TOKEN` for D1 export (and import for push). For a dashboard protected by Access, the direct R2 option uses `GARMIN_SYNC_R2_ACCESS_KEY_ID` and `GARMIN_SYNC_R2_SECRET_ACCESS_KEY` in that same file. Generate credentials restricted to the selected Garmin bucket, with read permission for pull or read/write for push. Install boto3 for this optional backend in the Python environment used by the scheduled command (`uv sync --frozen` in the repository or `python3 -m pip install boto3` in a virtual environment for the standalone distribution). The default storage backend uses a temporary Wrangler binding. It needs a usable Access login interactively or an authorized Access service token when run unattended. The computer must be available for either direction. A collection job and a transfer job are independent; choose times accordingly.
+
+Each run compares snapshots of the two indexes, transfers only missing indexed originals, and merges new revisions. New objects are verified before publishing references. The newer fetch wins for a matching stream/key, with deterministic ordering on ties. Data present only at the destination is retained. The source snapshot defines the cutoff for that run. Rerunning safely picks up later changes or resumes after interruption. Each installation retains its own collection jobs, credentials, reports and settings. For a full handoff including collector checkpoints, use the restore command below.
 
 ## Backup and moving between hosts
 

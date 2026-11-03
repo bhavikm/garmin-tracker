@@ -225,6 +225,8 @@ async function verifyFile(bucket, stored) {
   if (sha !== stored.sha) throw new Error("Stored file checksum mismatch");
 }
 
+export class DeferredJobError extends Error {}
+
 export async function runOne(
   env,
   {
@@ -397,6 +399,6 @@ export async function runOne(
       ),
     );
     await db.batch(writes);
-    throw new Error(code);
+    throw new DeferredJobError(code);
   }
 }
