@@ -32,18 +32,32 @@ These commands check the referenced objects, use the existing analysis rules, an
 
 ## Cloudflare Free
 
-Use a Cloudflare account with Workers enabled, a workers.dev subdomain, R2 Standard activated, and Zero Trust enrolled if you want a signed-in dashboard. The owner approves account enrollment and Garmin key creation. From the checkout, run:
+On a Mac or Linux computer with Python 3.12 and Node.js 24+ (including npm), open a terminal in the extracted source ZIP or checkout and run:
+
+```sh
+python3 setup_personal.py cloud
+```
+
+1. Sign in to Cloudflare when your browser opens. Choose the destination account in the terminal, an installation name and the email that will sign in to the dashboard. The installer uses your computer’s timezone unless you supply `--timezone`.
+2. Choose **recent** for the latest seven dates, **30**, **90**, **365**, or an earliest date such as **2020-01-01**. The numbered choices count calendar dates including today. Recent collection continues while the scheduled Worker fills older available dates whenever its queue is idle. A long history arrives gradually, and coverage depends on the Garmin endpoint.
+3. Follow the account-specific links to register a workers.dev address, activate R2 storage, and enrol in Zero Trust. Complete each browser step, then press Enter in the terminal. Cloudflare handles plan and payment details. In the token page, create a short-lived custom token limited to the selected account with the three permissions printed by setup. Paste it at the hidden prompt. Setup uses it to create the private Access application.
+4. Create your Personal API key in the Garmin page opened by setup and paste it at the hidden prompt. Setup deploys the Worker, database, private bucket and ten-minute schedule. If Cloudflare denies automatic bucket creation, the installer guides you through creating the private bucket in the browser.
+5. Setup checks that anonymous dashboard requests redirect to your Access login, opens the dashboard for you to sign in, and separately checks the cloud database for the first archived response for up to 30 minutes. An empty dashboard can be normal during the first collection cycle. You can close the terminal after deployment and the schedule continues in Cloudflare.
+
+To resume setup, keep the extracted folder and rerun the same command with the same account and installation name. To adjust the history window later, rerun setup and change the choice. Selecting **recent** stops queueing additional historical dates and keeps archived data.
+
+For an existing or scripted installation, you can still specify the account and installation explicitly. For example:
 
 ```sh
 python3 setup_personal.py cloud --account-id YOUR_ACCOUNT_ID --name YOUR_FRESH_INSTALL_NAME \
-  --owner you@example.org --timezone Europe/Berlin
+  --owner you@example.org --timezone Europe/Berlin --history-start 2020-01-01
 ```
 
 Wrangler needs permission to deploy the Worker, create/modify D1, and create the private bucket. Sign in to Wrangler or supply a scoped Cloudflare API token through its standard environment. If bucket creation is denied, create a private Standard bucket of the selected name in the target account and rerun with `--existing-bucket`. Use a dedicated new namespace for each install. Setup saves the selected database ID and installation config in ignored files and applies migrations on each run.
 
 For automatic Access configuration, supply the prompted Cloudflare setup token with permission to read the Workers subdomain and Zero Trust organization and create Access applications/policies in this account. It sends the token directly to Cloudflare and creates an exact-host app with an exact-email allow policy. Alternatively create the app in Zero Trust and pass `--issuer https://YOUR-TEAM.cloudflareaccess.com --audience YOUR_APP_AUD --owner you@example.org`. The Worker verifies the signature, issuer, audience and owner on every HTTP request. `--collector-only` permits unattended collection with a locked viewer. Preview routes are disabled. Test an anonymous request and an owner sign-in on the deployed URL. [Cloudflare Access for Workers](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
 
-The template runs one queued unit every ten minutes. The first week populates gradually. Recent dates have priority. To backfill older dates in Cloudflare, set the non-secret `GARMIN_HISTORY_START` in the installation’s Wrangler config and redeploy. Each job archives its source before updating D1. If one fails, successful streams stay readable. A 429 delays all further requests. Revoked credentials pause collection for an hour before retrying. Inspect Workers logs and query D1 for counts grouped by kind, done and error. Logs contain operational status only. Original files are streamed, hashed and read back on both runtimes.
+The template runs one queued unit every ten minutes. The first week populates gradually. Recent dates have priority. The installer stores the selected earliest date in the Worker setting `GARMIN_HISTORY_START`. Each job archives its source before updating D1. If one fails, successful streams stay readable. A 429 delays all further requests. Revoked credentials pause collection for an hour before retrying. Inspect Workers logs and query D1 for counts grouped by kind, done and error. Logs contain operational status only. Original files are streamed, hashed and read back on both runtimes.
 
 R2 Standard includes monthly allowances and bills excess usage. Account-wide quotas matter for shared accounts. Inspect storage, requests and scheduled CPU after initial backfill. [R2 pricing](https://developers.cloudflare.com/r2/pricing/) · [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
 

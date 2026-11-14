@@ -334,3 +334,169 @@ def test_bucket_scoped_sync_roundtrip(tmp_path, monkeypatch):
     path.unlink()
     sync.sync_objects("get", config, stage)
     assert path.read_bytes() == expected
+
+
+@pytest.mark.parametrize("bad", ["2026-02-30", "2999-01-01", "20261001", "0", "-7"])
+def test_cloud_history_rejects_invalid_choices(bad):
+    from setup_personal import history_start
+
+    with pytest.raises(ValueError):
+        history_start(bad, "Australia/Melbourne")
+
+
+def test_cloud_history_preserves_explicit_date_and_disables_backfill(monkeypatch):
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    import setup_personal as setup
+
+    zone = "Australia/Melbourne"
+    today = datetime.now(ZoneInfo(zone)).date()
+    assert setup.history_start("30", zone) == (today - timedelta(days=29)).isoformat()
+    settings = {"GARMIN_HISTORY_START": "2020-02-29"}
+    args = SimpleNamespace(history_start=None)
+    setup.select_history(settings, args, zone, False)
+    assert settings["GARMIN_HISTORY_START"] == "2020-02-29"
+    answers = iter(["typo", "recent"])
+    monkeypatch.setattr(setup, "prompt", lambda *a: next(answers))
+    setup.select_history(settings, args, zone, True)
+    assert "GARMIN_HISTORY_START" not in settings
+
+
+@pytest.mark.parametrize(
+    "bucket_error", [None, "Authentication error (10000)", "Bucket already exists"]
+)
+def test_guided_cloud_from_empty_account_and_resume(tmp_path, monkeypatch, bucket_error):
+    import io
+    import subprocess
+    from types import SimpleNamespace
+
+    import setup_personal as setup
+
+    account = "a" * 32
+    owner = "owner@example.org"
+    name = "garmin-test"
+    issuer = "https://fixture.cloudflareaccess.com"
+    (tmp_path / "wrangler.json").write_bytes((setup.PERSONAL / "wrangler.json").read_bytes())
+    monkeypatch.setattr(setup, "PERSONAL", tmp_path)
+    monkeypatch.setattr(setup, "ROOT", tmp_path)
+    monkeypatch.setattr(setup.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("builtins.input", lambda *_: "")
+    pages = []
+    monkeypatch.setattr(setup, "browser_page", lambda msg, url: pages.append(url))
+    monkeypatch.setattr(
+        setup,
+        "prompt",
+        lambda msg, default="": name if "Installation" in msg or "new bucket" in msg else default,
+    )
+    monkeypatch.setenv("GARMIN_SETUP_ACCESS_TOKEN", "access-fixture")
+    monkeypatch.setenv("GARMIN_PERSONAL_API_KEY", "garmin-fixture")
+    commands = []
+    deployments = []
+    policy = []
+
+    def api(req, timeout):
+        path = req.full_url.split(account)[1]
+        assert req.get_header("Authorization") == "Bearer access-fixture"
+        if path.endswith("/settings"):
+            raise setup.urllib.error.HTTPError(
+                req.full_url, 404, "missing", {}, io.BytesIO(b'{"errors":[{"code":10007}]}')
+            )
+        if path == "/access/apps":
+            policy.append(json.loads(req.data))
+        result = {
+            "/workers/subdomain": {"subdomain": "fixture"},
+            "/access/organizations": {"auth_domain": "fixture.cloudflareaccess.com"},
+            "/access/apps": {"aud": "fixture-aud"},
+        }[path]
+        return io.BytesIO(json.dumps({"success": True, "result": result}).encode())
+
+    monkeypatch.setattr(setup.urllib.request, "urlopen", api)
+    monkeypatch.setattr(
+        setup.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 1)
+    )
+
+    def run(cmd, **kw):
+        commands.append(cmd)
+        result = ""
+        if "whoami" in cmd:
+            result = json.dumps({"accounts": [{"id": account, "name": "Fixture"}], "email": owner})
+        elif "d1" in cmd and "create" in cmd:
+            result = json.dumps({"database_id": "00000000-0000-0000-0000-000000000000"})
+        elif "r2" in cmd and bucket_error:
+            raise subprocess.CalledProcessError(1, cmd, stderr=bucket_error)
+        elif "deploy" in cmd:
+            assert kw["env"]["CLOUDFLARE_ACCOUNT_ID"] == account
+            assert "garmin-fixture" not in cmd
+            if "--secrets-file" in cmd:
+                assert (
+                    json.loads(Path(cmd[-1]).read_text())["GARMIN_PERSONAL_API_KEY"]
+                    == "garmin-fixture"
+                )
+            deployments.append(json.loads(Path(cmd[cmd.index("--config") + 1]).read_text()))
+        elif "execute" in cmd:
+            result = '[{"results":[{"collected":1,"error":null}]}]'
+        return subprocess.CompletedProcess(cmd, 0, result)
+
+    monkeypatch.setattr(setup, "run", run)
+    checked = []
+    monkeypatch.setattr(setup, "check_private_dashboard", lambda *a: checked.append(a))
+    args = SimpleNamespace(
+        account_id=None,
+        name=None,
+        owner=None,
+        collector_only=False,
+        timezone=None,
+        history_start="2020-01-01",
+        issuer=None,
+        audience=None,
+        existing_bucket=False,
+        rotate_key=False,
+    )
+    if bucket_error == "Bucket already exists":
+        with pytest.raises(SystemExit, match="already in use"):
+            setup.cloud(args, "Australia/Melbourne")
+        assert not deployments
+        return
+    setup.cloud(args, "Australia/Melbourne")
+    args.account_id = args.history_start = None
+    setup.cloud(args, "Australia/Melbourne")
+    assert deployments[0] == deployments[1]
+    assert deployments[0]["vars"]["GARMIN_HISTORY_START"] == "2020-01-01"
+    assert deployments[0]["triggers"]["crons"] and deployments[0]["preview_urls"] is False
+    assert len(policy) == 1 and policy[0]["policies"][0]["include"] == [{"email": {"email": owner}}]
+    assert sum("create" in c for c in commands) == 2
+    assert sum("--secrets-file" in c for c in commands) == 1
+    assert checked == [("https://garmin-test.fixture.workers.dev", issuer)] * 2
+    assert pages[-1] == checked[0][0]
+
+
+@pytest.mark.parametrize(
+    "target,valid",
+    [
+        ("https://team.cloudflareaccess.com/cdn-cgi/access/login/dashboard", True),
+        ("https://team.cloudflareaccess.com.example.org/cdn-cgi/access/login/dashboard", False),
+        ("http://team.cloudflareaccess.com/cdn-cgi/access/login/dashboard", False),
+        ("https://team.cloudflareaccess.com/unrelated", False),
+    ],
+)
+def test_private_dashboard_requires_matching_access_redirect(monkeypatch, target, valid):
+    from types import SimpleNamespace
+
+    import setup_personal as setup
+
+    def redirect(request, timeout):
+        raise setup.urllib.error.HTTPError(
+            request.full_url, 302, "redirect", {"Location": target}, None
+        )
+
+    monkeypatch.setattr(
+        setup.urllib.request, "build_opener", lambda *_: SimpleNamespace(open=redirect)
+    )
+    monkeypatch.setattr(setup.time, "sleep", lambda *_: None)
+    args = ("https://dashboard.example.workers.dev", "https://team.cloudflareaccess.com")
+    if valid:
+        setup.check_private_dashboard(*args)
+    else:
+        with pytest.raises(SystemExit, match="Could not verify"):
+            setup.check_private_dashboard(*args)

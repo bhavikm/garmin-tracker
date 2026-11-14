@@ -10,9 +10,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
+import webbrowser
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent
@@ -153,14 +157,185 @@ def local(args, zone):
         print("Start the dashboard with: node cloud_dashboard/personal/local.js serve")
 
 
-def configure_access(account, name, owner):
+def browser_page(message, url):
+    print(f"{message}\n{url}", flush=True)
+    webbrowser.open(url)
+
+
+def prompt(label, default=""):
+    suffix = f" [{default}]" if default else ""
+    return input(label + suffix + ": ").strip() or default
+
+
+def guided_account(args):
+    whoami = [str(WRANGLER), "whoami", "--json"]
+    result = subprocess.run(whoami, cwd=ROOT, capture_output=True, text=True, check=False)
+    if result.returncode:
+        print("Sign in to Cloudflare and authorize deployment in the browser.")
+        run(
+            [
+                str(WRANGLER),
+                "login",
+                "--scopes",
+                "account:read",
+                "user:read",
+                "workers:write",
+                "workers_scripts:write",
+                "d1:write",
+            ]
+        )
+        result = run(whoami, capture_output=True, text=True)
+    identity = json.loads(result.stdout)
+    accounts = identity.get("accounts", [])
+    if not accounts:
+        raise SystemExit("Cloudflare returned no accessible accounts. Check the signed-in account.")
+    for i, item in enumerate(accounts, 1):
+        print(f"{i}. {item['name']} ({item['id']})")
+    while True:
+        choice = prompt("Cloudflare account number", "1" if len(accounts) == 1 else "")
+        if choice.isdecimal() and 1 <= int(choice) <= len(accounts):
+            break
+    args.account_id = accounts[int(choice) - 1]["id"]
+    args.name = args.name or prompt("Installation name (reuse it to resume)", "garmin-personal")
+    if not args.collector_only:
+        while not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", args.owner or ""):
+            args.owner = prompt("Email allowed to open the dashboard", identity.get("email") or "")
+
+
+def history_start(choice, zone):
+    today = datetime.now(ZoneInfo(zone)).date()
+    if choice == "recent":
+        return None
+    if choice in ("30", "90", "365"):
+        return (today - timedelta(days=int(choice) - 1)).isoformat()
+    try:
+        start = date.fromisoformat(choice)
+        if start.isoformat() == choice and start <= today:
+            return choice
+    except ValueError:
+        pass
+    raise ValueError("Choose recent, 30, 90, 365, or a past or current date (YYYY-MM-DD).")
+
+
+def select_history(settings, args, zone, guided):
+    choice = args.history_start
+    if choice is None and not guided:
+        return
+    while True:
+        if choice is None:
+            choice = prompt(
+                "History: recent week, 30/90/365 days, or YYYY-MM-DD",
+                settings.get("GARMIN_HISTORY_START") or "recent",
+            )
+        try:
+            start = history_start(choice, zone)
+            break
+        except ValueError as error:
+            if args.history_start is not None:
+                raise SystemExit(str(error)) from None
+            print(error)
+            choice = None
+    if start:
+        settings["GARMIN_HISTORY_START"] = start
+    else:
+        settings.pop("GARMIN_HISTORY_START", None)
+
+
+def check_private_dashboard(url, issuer):
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+
+    opener = urllib.request.build_opener(NoRedirect())
+    for attempt in range(12):
+        try:
+            with opener.open(
+                urllib.request.Request(url + "/api/data", headers={"Accept": "text/html"}),
+                timeout=10,
+            ):
+                raise SystemExit(
+                    "Anonymous dashboard API returned success. Check Access immediately."
+                )
+        except urllib.error.HTTPError as error:
+            error.close()
+            location = urlsplit(error.headers.get("Location", ""))
+            if (
+                error.code in (302, 303, 307)
+                and location.scheme == "https"
+                and location.netloc == urlsplit(issuer).netloc
+                and location.path.startswith("/cdn-cgi/access/login")
+            ):
+                return
+        except urllib.error.URLError:
+            pass
+        if attempt < 11:
+            time.sleep(5)
+    raise SystemExit(
+        f"Could not verify the Cloudflare Access login redirect at {url}. "
+        "Check the Access application in Zero Trust and rerun setup."
+    )
+
+
+def wait_for_collection(dest, env):
+    print(
+        "Waiting for the first archived response (one job every ten minutes). "
+        "Ctrl-C ends this check and leaves cloud collection scheduled.",
+        flush=True,
+    )
+    sql = (
+        "SELECT EXISTS(SELECT 1 FROM samples) AS collected, "
+        "(SELECT error FROM jobs WHERE error IS NOT NULL LIMIT 1) AS error"
+    )
+    for attempt in range(31):
+        result = run(
+            [
+                str(WRANGLER),
+                "d1",
+                "execute",
+                "DB",
+                "--remote",
+                "--config",
+                str(dest),
+                "--command",
+                sql,
+                "--json",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        status = json.loads(result.stdout)[0]["results"][0]
+        if status["collected"]:
+            print("Verified that the cloud archive contains collected data.")
+            return
+        if status["error"]:
+            raise SystemExit(
+                "The collector recorded a failed job. Check the Worker logs and "
+                "Garmin key. Use --rotate-key to replace the key."
+            )
+        if attempt < 30:
+            time.sleep(60)
+    raise SystemExit(
+        "Deployment succeeded, but no collection was verified within 30 minutes. "
+        "Check the Worker's Cron Triggers and logs in Cloudflare."
+    )
+
+
+def configure_access(account, name, owner, guided=False):
     """Create an exact-host, exact-email Access app in an enrolled Zero Trust account."""
+    if guided and not os.getenv("GARMIN_SETUP_ACCESS_TOKEN"):
+        browser_page(
+            "Create a custom API token limited to this Cloudflare account. Select account "
+            "permissions Workers Scripts (Read), Access: Organizations, Identity Providers, "
+            "and Groups (Read), and Access: Apps and Policies (Edit).",
+            "https://dash.cloudflare.com/profile/api-tokens",
+        )
     token = os.getenv("GARMIN_SETUP_ACCESS_TOKEN") or getpass.getpass(
         "Cloudflare Access setup token: "
     )
     base = f"https://api.cloudflare.com/client/v4/accounts/{account}"
 
-    def api(path, body=None):
+    def api(path, body=None, missing_script=False):
         request = urllib.request.Request(
             base + path,
             headers={
@@ -173,6 +348,12 @@ def configure_access(account, name, owner):
             with urllib.request.urlopen(request, timeout=30) as response:
                 result = json.load(response)
         except urllib.error.HTTPError as exc:
+            if (
+                missing_script
+                and exc.code in (400, 404)
+                and any(err.get("code") == 10007 for err in json.load(exc).get("errors", []))
+            ):
+                return None
             raise SystemExit(
                 f"Cloudflare Access setup returned HTTP {exc.code}. Verify Zero Trust enrollment and token permissions."
             ) from None
@@ -182,6 +363,10 @@ def configure_access(account, name, owner):
 
     subdomain = api("/workers/subdomain")["subdomain"]
     hostname = f"{name}.{subdomain}.workers.dev"
+    if not re.fullmatch(r"[a-z0-9-]+", subdomain or ""):
+        raise SystemExit("Register a workers.dev subdomain in Workers & Pages, then rerun setup.")
+    if guided and api(f"/workers/scripts/{name}/settings", missing_script=True) is not None:
+        raise SystemExit("A Worker already uses this name. Rerun with a fresh installation name.")
     issuer = "https://" + api("/access/organizations")["auth_domain"]
     if not re.fullmatch(r"https://[a-z0-9-]+\.cloudflareaccess\.com", issuer):
         raise SystemExit("Unexpected Cloudflare Access issuer.")
@@ -202,10 +387,18 @@ def configure_access(account, name, owner):
             ],
         },
     )
-    return issuer, app["aud"]
+    return issuer, app["aud"], hostname
 
 
 def cloud(args, zone):
+    guided = not args.account_id
+    if guided:
+        if not sys.stdin.isatty():
+            raise SystemExit(
+                "Guided cloud setup needs an interactive terminal. "
+                "For unattended setup, supply --account-id and --name."
+            )
+        guided_account(args)
     if not re.fullmatch("[a-f0-9]{32}", args.account_id or ""):
         raise SystemExit("Specify your Cloudflare --account-id.")
     if not re.fullmatch("[a-z][a-z0-9-]{2,45}", args.name or ""):
@@ -223,10 +416,59 @@ def cloud(args, zone):
         config["r2_buckets"][0]["bucket_name"] = args.name
         # Keep the install's selected resources across partial setup and retries.
         dest.write_text(json.dumps(config, indent=2))
+    receipt = (
+        ROOT / "data" / "personal-installations" / (args.account_id + "-" + args.name + ".json")
+    )
+    state = json.loads(receipt.read_text()) if receipt.exists() else {}
+    settings = config["vars"]
+    if args.timezone or not state.get("deployed"):
+        settings["GARMIN_TIMEZONE"] = zone
+    select_history(settings, args, settings["GARMIN_TIMEZONE"], guided)
+    dashboard = f"https://dash.cloudflare.com/{args.account_id}"
+    if guided and not state.get("deployed"):
+        for message, link in [
+            (
+                "Register a workers.dev subdomain in Workers & Pages if needed.",
+                dashboard + "/workers/subdomain",
+            ),
+            (
+                "Activate R2 Standard storage by completing checkout if needed.",
+                dashboard + "/r2/overview",
+            ),
+        ]:
+            browser_page(message, link)
+            input("Press Enter when ready. ")
+        if not args.collector_only and not settings.get("ACCESS_AUD"):
+            browser_page(
+                "Complete Zero Trust enrollment and choose the Free plan.",
+                "https://one.dash.cloudflare.com/" + args.account_id,
+            )
+            input("Press Enter when enrollment is complete. ")
+    if args.issuer or args.audience:
+        if not (args.issuer and args.audience and args.owner):
+            raise SystemExit("Supply --issuer, --audience and --owner together.")
+        settings.update(
+            ACCESS_ISSUER=args.issuer, ACCESS_AUD=args.audience, ALLOWED_EMAIL=args.owner
+        )
+    elif args.owner and not settings.get("ACCESS_AUD"):
+        issuer, audience, hostname = configure_access(
+            args.account_id, args.name, args.owner, guided
+        )
+        state["hostname"] = hostname
+        settings.update(ACCESS_ISSUER=issuer, ACCESS_AUD=audience, ALLOWED_EMAIL=args.owner)
+    elif args.owner and args.owner != settings.get("ALLOWED_EMAIL"):
+        raise SystemExit("Update the Access owner policy explicitly before changing accounts.")
+    if not settings.get("ACCESS_AUD") and not args.collector_only:
+        raise SystemExit(
+            "Supply --owner to configure the private viewer or --collector-only to keep all web access denied."
+        )
+    dest.write_text(json.dumps(config, indent=2))
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    receipt.write_text(json.dumps(state))
     bind = config["d1_databases"][0]
     if "database_id" not in bind:
         result = run(
-            [str(WRANGLER), "d1", "create", args.name, "--config", str(dest)],
+            [str(WRANGLER), "d1", "create", args.name, "--no-update-config", "--config", str(dest)],
             env=env,
             capture_output=True,
             text=True,
@@ -236,50 +478,74 @@ def cloud(args, zone):
             raise SystemExit(f"Add the newly created database_id to {dest} then rerun.")
         bind["database_id"] = match[1]
         dest.write_text(json.dumps(config, indent=2))
-    receipt = (
-        ROOT / "data" / "personal-installations" / (args.account_id + "-" + args.name + ".json")
-    )
-    state = json.loads(receipt.read_text()) if receipt.exists() else {}
     if not args.existing_bucket and not state.get("bucket_created"):
-        run([str(WRANGLER), "r2", "bucket", "create", args.name, "--config", str(dest)], env=env)
+        try:
+            run(
+                [
+                    str(WRANGLER),
+                    "r2",
+                    "bucket",
+                    "create",
+                    args.name,
+                    "--no-update-config",
+                    "--config",
+                    str(dest),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+        except subprocess.CalledProcessError as error:
+            diagnostic = (error.stdout or "") + (error.stderr or "")
+            if "already exists" in diagnostic.lower() or "10073" in diagnostic:
+                raise SystemExit(
+                    "This bucket name is already in use. Choose a fresh installation name."
+                ) from None
+            if not guided or not re.search(
+                r"permission|unauthorized|authentication error|10000|10042|403",
+                diagnostic,
+                re.IGNORECASE,
+            ):
+                raise
+            browser_page(
+                f"Automatic bucket creation failed. In the selected account, create "
+                f"a new private Standard bucket named {args.name}. If the name belongs "
+                "to another application, stop and choose a new installation name.",
+                dashboard + "/r2/overview",
+            )
+            if prompt("Type the name of the new bucket you created") != args.name:
+                raise SystemExit("Bucket setup incomplete.")
     state["bucket_created"] = True
-    receipt.parent.mkdir(parents=True, exist_ok=True)
     receipt.write_text(json.dumps(state))
     run(
         [str(WRANGLER), "d1", "migrations", "apply", "DB", "--remote", "--config", str(dest)],
         env=env,
     )
-    settings = config["vars"]
-    if args.timezone or not state.get("deployed"):
-        settings["GARMIN_TIMEZONE"] = zone
-    if args.issuer or args.audience:
-        if not (args.issuer and args.audience and args.owner):
-            raise SystemExit("Supply --issuer, --audience and --owner together.")
-        settings.update(
-            ACCESS_ISSUER=args.issuer, ACCESS_AUD=args.audience, ALLOWED_EMAIL=args.owner
-        )
-    elif args.owner and not settings.get("ACCESS_AUD"):
-        issuer, audience = configure_access(args.account_id, args.name, args.owner)
-        settings.update(ACCESS_ISSUER=issuer, ACCESS_AUD=audience, ALLOWED_EMAIL=args.owner)
-    elif args.owner and args.owner != settings.get("ALLOWED_EMAIL"):
-        raise SystemExit("Update the Access owner policy explicitly before changing accounts.")
-    if not settings.get("ACCESS_AUD") and not args.collector_only:
-        raise SystemExit(
-            "Supply --owner to configure the private viewer or --collector-only to keep all web access denied."
-        )
-    dest.write_text(json.dumps(config, indent=2))
     with tempfile.TemporaryDirectory() as directory:
         command = [str(WRANGLER), "deploy", "--config", str(dest)]
         if args.rotate_key or not state.get("deployed"):
+            if guided and not os.environ.get("GARMIN_PERSONAL_API_KEY"):
+                browser_page(
+                    "Create a Garmin Personal API key and paste it at the hidden prompt.",
+                    "https://connect.garmin.com/app/settings/personalApiToken",
+                )
             secrets = Path(directory) / "secrets.json"
             secrets.write_text(json.dumps({"GARMIN_PERSONAL_API_KEY": personal_key()}))
             command.extend(["--secrets-file", str(secrets)])
         run(command, env=env)
     state["deployed"] = True
     receipt.write_text(json.dumps(state))
-    print(
-        "Collection deployed. The viewer denies access until its Access application and owner are configured."
-    )
+    print("Cloud collection schedule deployed.")
+    if state.get("hostname") and settings.get("ACCESS_AUD"):
+        url = "https://" + state["hostname"]
+        print("Dashboard:", url)
+        if guided:
+            check_private_dashboard(url, settings["ACCESS_ISSUER"])
+            browser_page(
+                "Verified anonymous requests go to Access. Sign in to your dashboard.", url
+            )
+    if guided:
+        wait_for_collection(dest, env)
 
 
 def main():
@@ -287,6 +553,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode", choices=("local", "cloud"))
     p.add_argument("--timezone", default=None)
+    p.add_argument("--history-start", help="Cloud backfill: recent, 30, 90, 365, or YYYY-MM-DD")
     p.add_argument("--schedule", action="store_true")
     p.add_argument(
         "--schedule-time",
@@ -305,6 +572,8 @@ def main():
     for name in ("account-id", "name", "issuer", "audience", "owner"):
         p.add_argument("--" + name)
     args = p.parse_args()
+    if args.history_start is not None and args.mode != "cloud":
+        p.error("--history-start requires cloud mode")
     if args.schedule_time is not None and (args.mode != "local" or not args.schedule):
         p.error("--schedule-time requires local --schedule")
     install_deps()
@@ -322,4 +591,18 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        raise SystemExit(
+            "Setup check interrupted. Rerun with the same account and installation name to resume."
+        ) from None
+    except urllib.error.URLError:
+        raise SystemExit(
+            "Could not reach Cloudflare. Check your connection and rerun setup."
+        ) from None
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(
+            f"{Path(error.cmd[0]).name} {error.cmd[1]} failed (exit {error.returncode}). "
+            "Check account permissions and connectivity, then rerun setup."
+        ) from None

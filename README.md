@@ -2,6 +2,16 @@
 
 Build a private archive for your own Garmin account using the official Garmin Connect Personal API. Run it on a laptop with SQLite and files, or in your own Cloudflare account with Workers, D1 and a private R2 bucket.
 
+## Start in your own Cloudflare account
+
+From the extracted tracker ZIP or this checkout, with Python 3.12 and Node.js 24+ with npm installed:
+
+```sh
+python3 setup_personal.py cloud
+```
+
+Follow the browser prompts for Cloudflare sign-in, storage activation, private dashboard access and your Garmin key. Choose the recent week, 30, 90 or 365 days, or an earliest date. The installer opens the private dashboard and checks for the first archived response. [Guided cloud setup](docs/PERSONAL_API.md#cloudflare-free)
+
 ## Start locally
 
 With Node.js 24+, npm and Python 3.12, run this from the checkout:
