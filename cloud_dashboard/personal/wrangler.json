@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "garmin-personal",
-  "main": "worker.js",
+  "main": "entry.js",
   "compatibility_date": "2026-10-22",
   "workers_dev": true,
   "preview_urls": false,

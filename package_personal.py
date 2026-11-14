@@ -31,6 +31,7 @@ FILES = [
     "cloud_dashboard/personal/projection.js",
     "cloud_dashboard/personal/view.js",
     "cloud_dashboard/personal/worker.js",
+    "cloud_dashboard/personal/entry.js",
     "cloud_dashboard/personal/transfer-objects.js",
     "cloud_dashboard/personal/wrangler.json",
     "cloud_dashboard/personal/migrations/0001_archive.sql",

@@ -34,7 +34,7 @@ export async function seedRecent(env, now) {
     env.DB,
     "SELECT value FROM settings WHERE key='recent'",
   ).first();
-  if (old?.value === today) return;
+  if (old?.value === today) return false;
   if (old?.value && old.value < offsetDay(today, -7)) {
     await stmt(
       env.DB,
@@ -52,6 +52,7 @@ export async function seedRecent(env, now) {
     "INSERT INTO settings VALUES('recent',?) ON CONFLICT(key) DO UPDATE SET value=max(value,excluded.value)",
     today,
   ).run();
+  return true;
 }
 // Gradually revisit dates missed during downtime and optionally work backwards
 // through history. Only queue one historical date per tick; current dates sort first.
@@ -225,7 +226,12 @@ async function verifyFile(bucket, stored) {
   if (sha !== stored.sha) throw new Error("Stored file checksum mismatch");
 }
 
-export class DeferredJobError extends Error {}
+export class DeferredJobError extends Error {
+  constructor(message, details) {
+    super(message);
+    this.details = details;
+  }
+}
 
 export async function runOne(
   env,
@@ -399,6 +405,12 @@ export async function runOne(
       ),
     );
     await db.batch(writes);
-    throw new DeferredJobError(code);
+    throw new DeferredJobError(code, {
+      kind,
+      stage,
+      httpStatus: e.status ?? null,
+      attempt: job.attempts,
+      retryAt: new Date(retry).toISOString(),
+    });
   }
 }

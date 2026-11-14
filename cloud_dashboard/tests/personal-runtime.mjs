@@ -10,6 +10,8 @@ const result = await build({
   import {garminClient} from "./personal/garmin.js";
   import {seed,runOne} from "./personal/collector.js";
   import {serve} from "./personal/worker.js";
+  import hosted from "./personal/entry.js";
+  if(typeof hosted.scheduled!=="function") throw new Error("Missing hosted scheduler");
   export default { async fetch(req,env) {
     if(new URL(req.url).pathname!=="/exercise") return serve(req,env);
     const official=garminClient("example",async(url,init)=>{
@@ -29,6 +31,7 @@ const result = await build({
     resolveDir: process.cwd(),
   },
   bundle: true,
+  external: ["cloudflare:workers"],
   format: "esm",
   platform: "browser",
   write: false,

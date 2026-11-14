@@ -462,6 +462,8 @@ def cloud(args, zone):
         raise SystemExit(
             "Supply --owner to configure the private viewer or --collector-only to keep all web access denied."
         )
+    if config.get("main") == "worker.js":
+        config["main"] = "entry.js"
     dest.write_text(json.dumps(config, indent=2))
     receipt.parent.mkdir(parents=True, exist_ok=True)
     receipt.write_text(json.dumps(state))

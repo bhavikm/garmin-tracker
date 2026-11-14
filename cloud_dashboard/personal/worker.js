@@ -1,7 +1,7 @@
 import { authorize, createHandler } from "../worker.js";
 import { garminClient, calendarDay } from "./garmin.js";
 import { archivePage } from "./view.js";
-import { seedRecent, seedBackfill, runOne } from "./collector.js";
+import { DeferredJobError, seedRecent, seedBackfill, runOne } from "./collector.js";
 
 const assets = createHandler(async () => true);
 const headers = {
@@ -51,13 +51,27 @@ export default {
     const now = new Date(),
       today = calendarDay(now, env.GARMIN_TIMEZONE);
     if (session.day !== today) {
-      await seedRecent(env, now);
+      const seeded = await seedRecent(env, now);
       session.day = today;
+      warm.set(env, session);
+      if (seeded) {
+        // Queue bookkeeping and upstream collection each get their own CPU budget.
+        console.log(JSON.stringify({ status: "seeded" }));
+        return;
+      }
     }
     warm.set(env, session);
-    let result = await runOne(env, { client: session.client });
-    if (result.status === "idle" && (await seedBackfill(env, new Date())))
-      result = await runOne(env, { client: session.client });
-    console.log(JSON.stringify(result)); // Operational status only. No dates, records, or account identifiers.
+    try {
+      let result = await runOne(env, { client: session.client });
+      if (result.status === "idle" && (await seedBackfill(env, new Date())))
+        result = { status: "seeded" };
+      console.log(JSON.stringify(result));
+    } catch (error) {
+      // Only emit allowlisted operational fields after the retry was persisted.
+      // Keep the failed invocation visible; an upstream outage is not a success.
+      if (error instanceof DeferredJobError)
+        console.error(JSON.stringify({ status: "retry_scheduled", ...error.details }));
+      throw error;
+    }
   },
 };

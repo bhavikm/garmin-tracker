@@ -4,9 +4,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { localStore, localFile } from "../personal/local-store.js";
-import { seed, runOne, stmt } from "../personal/collector.js";
+import { DeferredJobError, seed, runOne, stmt } from "../personal/collector.js";
 import { drainDaily } from "../personal/local-daily.js";
-import { serve } from "../personal/worker.js";
+import hosted, { serve } from "../personal/worker.js";
 import { garminClient, ApiFailure } from "../personal/garmin.js";
 
 async function setup(t) {
@@ -125,6 +125,75 @@ test("official login supports plain bearer, refreshes once and rejects incomplet
     /Invalid activity page/,
   );
   assert.equal(tokens, 2);
+});
+
+for (const status of [500, 504, 520]) {
+  test(`Garmin HTTP ${status} preserves data and records a recoverable retry`, async (t) => {
+    const env = await setup(t),
+      day = "2026-10-20";
+    await seed(env.DB, day, day);
+    await runOne(env, { client: { read: async () => [] } });
+    const prior = await stmt(
+      env.DB, "SELECT * FROM samples WHERE kind='activities'",
+    ).first();
+    await stmt(env.DB, "UPDATE jobs SET done=0,available=0 WHERE kind='activities'").run();
+    let retry;
+    await assert.rejects(runOne(env, {
+      client: { read: async () => { throw new ApiFailure(status); } },
+    }), (error) => {
+      assert.ok(error instanceof DeferredJobError);
+      retry = error.details;
+      assert.equal(retry.kind, "activities");
+      assert.equal(retry.stage, "Garmin request");
+      assert.equal(retry.httpStatus, status);
+      assert.equal(retry.attempt, 2);
+      return true;
+    });
+    assert.deepEqual(
+      await stmt(env.DB, "SELECT * FROM samples WHERE kind='activities'").first(),
+      prior,
+    );
+    const pending = await stmt(env.DB, "SELECT * FROM jobs WHERE kind='activities'").first();
+    assert.equal(pending.done, 0);
+    assert.equal(pending.lease, null);
+    assert.equal(pending.available, Date.parse(retry.retryAt));
+    assert.ok(pending.available > Date.now());
+    const result = await runOne(env, {
+      now: new Date(pending.available + 1), client: { read: async () => [] },
+    });
+    assert.deepEqual(result, { status: "done", kind: "activities" });
+    const recovered = await stmt(env.DB, "SELECT done,error FROM jobs WHERE kind='activities'").first();
+    assert.equal(recovered.done, 1);
+    assert.equal(recovered.error, null);
+    assert.equal((await stmt(env.DB, "SELECT count(*) AS n FROM originals").first()).n, 1);
+  });
+}
+
+test("hosted seeding has its own tick and retries remain observable", async (t) => {
+  const env = { ...await setup(t), GARMIN_PERSONAL_API_KEY: "synthetic-private-key" };
+  const logs = [], errors = [];
+  let requests = 0, fail = true;
+  t.mock.method(console, "log", (line) => logs.push(JSON.parse(line)));
+  t.mock.method(console, "error", (line) => errors.push(JSON.parse(line)));
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    requests++;
+    if (init.method === "POST") return new Response("synthetic-private-token");
+    return fail ? new Response(null, { status: 504 }) : Response.json({});
+  });
+  await hosted.scheduled({}, env);
+  assert.equal(requests, 0);
+  assert.deepEqual(logs, [{ status: "seeded" }]);
+  assert.equal((await stmt(env.DB, "SELECT count(*) AS n FROM jobs").first()).n, 42);
+  await assert.rejects(hosted.scheduled({}, env), DeferredJobError);
+  assert.equal(errors[0].status, "retry_scheduled");
+  assert.equal(errors[0].kind, "activities");
+  assert.equal(errors[0].httpStatus, 504);
+  assert.equal(errors[0].attempt, 1);
+  assert.equal(JSON.stringify(errors).includes("synthetic-private"), false);
+  fail = false;
+  await hosted.scheduled({}, env);
+  assert.deepEqual(logs.at(-1), { status: "done", kind: "daily" });
+  assert.equal((await stmt(env.DB, "SELECT done FROM jobs WHERE kind='activities' ORDER BY key DESC LIMIT 1").first()).done, 0);
 });
 
 test("first run, missed schedules, and bounded history filling", async (t) => {
