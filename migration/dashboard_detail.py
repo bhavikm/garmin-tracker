@@ -13,9 +13,9 @@ from zipfile import ZipFile
 
 from garmin_fit_sdk import Decoder, Stream
 
-from dashboard_metrics import has_table, instant
-from local_analysis import number, read_db
-from tracker import private_write
+from archive_io import private_write
+from migration.dashboard_metrics import has_table, instant
+from report_metrics import number, read_db
 
 CACHE_VERSION = 1
 

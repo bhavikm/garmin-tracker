@@ -8,7 +8,7 @@ from http.client import HTTPConnection
 
 import pytest
 
-import dashboard
+from migration import dashboard
 
 
 class FakeState:

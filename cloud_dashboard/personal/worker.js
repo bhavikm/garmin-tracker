@@ -1,9 +1,8 @@
-import { authorize, createHandler } from "../worker.js";
+import { authorize, serveAssets } from "../http.js";
 import { garminClient, calendarDay } from "./garmin.js";
 import { archivePage } from "./view.js";
 import { DeferredJobError, seedRecent, seedBackfill, runOne } from "./collector.js";
 
-const assets = createHandler(async () => true);
 const headers = {
   "Cache-Control": "private, no-store",
   "Content-Type": "application/json",
@@ -11,7 +10,7 @@ const headers = {
 };
 export async function serve(request, env) {
   const url = new URL(request.url);
-  if (url.pathname !== "/api/data") return assets(request, env);
+  if (url.pathname !== "/api/data") return serveAssets(request, env);
   if (!["GET", "HEAD"].includes(request.method))
     return new Response(null, { status: 405, headers });
   if (

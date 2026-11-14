@@ -34,23 +34,11 @@ stores original responses and files. Local reports refresh from this archive.
 See [Personal API operations](docs/PERSONAL_API.md) and the
 [analysis guide](ANALYSIS_GUIDE.md) for setup, backups, freshness and reporting.
 
-The previous Render cron was suspended and its Blueprint auto-sync disabled on
-14 November 2026. The service definition remains for recovery; it was not deleted.
-Its deployment files and cloud writer commands have been removed from this checkout.
-The original archive, backups and historical import tools remain available. This dated
-retirement record is not a live freshness check.
+## Import an existing archive
 
-## Historical archive and recovery
-
-The legacy Python collector is available for explicit local use, FIT import and
-read-only checkpoint recovery. It no longer publishes collector checkpoints or Garmin
-sessions to the cloud. Use the Personal API setup above for ongoing collection.
-
-[Legacy archive tools](docs/LEGACY_ARCHIVE.md) covers recovery, full-account exports,
-local collection and the older dashboard. Preserve the original exports and recovery
-bundles even after importing them into the Personal API archive. Refresh the current
-archive with the Personal API flags in [ANALYSIS_GUIDE.md](ANALYSIS_GUIDE.md); omitting
-those flags selects the frozen legacy source.
+Historical export readers and conversion tools live under `migration/`. They preserve
+originals and can convert a verified recovery bundle to the current portable archive.
+New installations do not need them. See [Archive migration](docs/LEGACY_ARCHIVE.md).
 
 ## Development
 
@@ -60,7 +48,7 @@ Use Python 3.12 and Node.js 24+:
 uv sync --frozen
 npm --prefix cloud_dashboard ci
 uv run pytest -q
-uv run ruff check tracker.py setup_env.py tests
+uv run ruff check *.py migration tests
 npm --prefix cloud_dashboard test
 npm --prefix cloud_dashboard run test:runtime
 ```
@@ -75,8 +63,8 @@ successful scheduled collection are separate verification steps.
 | [Personal API setup](docs/PERSONAL_API.md) | Local/cloud installation, scheduling, archive sync, migration and backup. |
 | [Repository architecture](docs/ARCHITECTURE.md) | Current components, data flow, storage and legacy compatibility. |
 | [Development guide](docs/DEVELOPMENT.md) | Command effects, tests, change locations and dependencies. |
-| [Cloud dashboard](docs/CLOUD_DASHBOARD.md) | Current hosted collector/viewer and retained snapshot adapter. |
-| [Legacy archive tools](docs/LEGACY_ARCHIVE.md) | Frozen checkpoint recovery, historical import and local collector. |
-| [Legacy local dashboard](DASHBOARD.md) | Python dashboard controls, cached mode and data coverage. |
+| [Cloud dashboard](docs/CLOUD_DASHBOARD.md) | Current hosted collector, private dashboard and deployment commands. |
+| [Legacy archive tools](docs/LEGACY_ARCHIVE.md) | Frozen checkpoint recovery, historical imports and archive conversion. |
+| [Historical archive viewer](docs/HISTORICAL_DASHBOARD.md) | Optional local viewer for historical recovery comparisons. |
 | [Analysis guide](ANALYSIS_GUIDE.md) | Report workflow, freshness, metric interpretation and evidence rules. |
 | [Agent instructions](AGENTS.md) | Development, private-data and deployment constraints. |

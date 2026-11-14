@@ -1,14 +1,14 @@
 # Legacy local dashboard
 
 This guide covers the Python viewer for the frozen legacy archive. For the current
-local or hosted application, use [Personal API setup](docs/PERSONAL_API.md). Both
+local or hosted application, use [Personal API setup](PERSONAL_API.md). Both
 use the shared charts and insights; Codex reports stay local.
 
 From this project directory:
 
 ```sh
 uv sync --frozen
-uv run python dashboard.py
+uv run python -m migration.dashboard
 ```
 
 Open <http://127.0.0.1:8765>. Leave the terminal running; press Ctrl+C to stop.
@@ -23,7 +23,7 @@ Garmin, accesses Garmin session tokens, uploads records, or changes cloud settin
 To view a previously downloaded cache without a network check:
 
 ```sh
-uv run python dashboard.py --cached
+uv run python -m migration.dashboard --cached
 ```
 
 Cached mode is labelled in the dashboard. Failed refreshes retain the prior cache
@@ -90,7 +90,7 @@ Historical HRV dates can be inferred from nearby exported sleep summaries. API
 records take precedence when the history import overlaps. Summary-only export
 records do not contain complete sensor traces. Activity filters describe recorded
 activities; an empty slice does not mean there was no movement. Paired metric charts
-are descriptive and do not establish causes. See [ANALYSIS_GUIDE.md](ANALYSIS_GUIDE.md)
+are descriptive and do not establish causes. See [ANALYSIS_GUIDE.md](../ANALYSIS_GUIDE.md)
 for the archive's source, coverage, and interpretation rules.
 
 The freshness panel distinguishes the last successful cloud collection from the
@@ -153,8 +153,8 @@ local hourly-cache preparation (`POST /api/hourly`).
 This is a personal local tool; it has no multi-user authentication and should not
 be exposed through a proxy, tunnel, or LAN bind.
 
-See the [architecture map](docs/ARCHITECTURE.md) for the server, data projection,
-and browser modules, and the [development guide](docs/DEVELOPMENT.md#validation)
+See the [architecture map](ARCHITECTURE.md) for the server, data projection,
+and browser modules, and the [development guide](DEVELOPMENT.md#validation)
 for the complete validation commands and test map.
 
 Tests use synthetic records and check missingness, provenance, freshness, unit

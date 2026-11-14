@@ -4,8 +4,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from dashboard_data import METRIC_DEFINITIONS, build_payload
-from local_analysis import METRICS
+from migration.analysis import METRICS
+from migration.dashboard_data import METRIC_DEFINITIONS, build_payload
 
 NOW = datetime(2026, 10, 5, 15, tzinfo=UTC)  # Already 6 October in Melbourne (AEDT).
 COMPLETE = "2026-10-06T03:00:00+00:00"

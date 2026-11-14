@@ -21,12 +21,13 @@ in the archive. The report cache exposes `records`; use the preserved legacy dat
 for historical export/FIT detail tables. Official responses take precedence for matching
 supported stream/date keys; missing measurements remain missing.
 
-The frozen legacy archive remains available for recovery and comparison. Omitting
-the Personal API flags selects that historical source, not current collection:
+Without cloud flags, `local_analysis.py` reads the current local Personal API archive
+at `data/personal`. It never falls back to historical data. For explicitly requested
+historical comparisons, use the separate migration tools:
 
 ```sh
-uv run --project /Users/bhavik/projects/garmin-tracker python /Users/bhavik/projects/garmin-tracker/local_analysis.py daily
-uv run --project /Users/bhavik/projects/garmin-tracker python /Users/bhavik/projects/garmin-tracker/local_analysis.py weekly
+uv run python -m migration.analysis daily
+uv run python -m migration.analysis weekly
 ```
 
 These legacy commands first check R2 and download a changed snapshot. `refresh` performs just
@@ -38,7 +39,7 @@ publication or scheduling commands in an analysis automation.
 The legacy local query path is `data/local/analysis.sqlite`, a pointer to a validated,
 versioned database. `data/local/current.json` holds its provenance and the latest
 successful R2 check. Historical downloaded snapshots are retained locally. Use SQLite
-read-only mode (`local_analysis.read_db`) for queries. Keep derived output separate.
+read-only mode (`report_metrics.read_db`) for queries. Keep derived output separate.
 The current manifest/database and optional historical-export manifest/database are
 downloaded when changed; raw FIT/ZIP files and Garmin authentication are not copied by
 the refresh helper. Existing dated downloads are not overwritten. The combined local

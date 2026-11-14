@@ -17,9 +17,11 @@ from zipfile import ZipFile
 from dotenv import load_dotenv
 from garmin_fit_sdk import Decoder, Stream
 
-from tracker import R2, Archive, encode, local_lock, private_write
+from archive_io import encode, local_lock, private_write
+from migration.archive import Archive
+from migration.storage import R2
 
-PROJECT = Path(__file__).resolve().parent
+PROJECT = Path(__file__).resolve().parents[1]
 SCHEMA = """
 CREATE TABLE export_documents (path TEXT PRIMARY KEY, sha256 TEXT, payload TEXT);
 CREATE TABLE export_files (

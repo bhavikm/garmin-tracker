@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPair, SignJWT } from "jose";
-import worker, { authorize, createHandler } from "../worker.js";
+import { authorize, serveAssets } from "../http.js";
+import worker, { serve } from "../personal/worker.js";
 
 const env = {
   ACCESS_ISSUER: "https://garmin-test.cloudflareaccess.com",
@@ -95,114 +96,43 @@ test("only a correctly signed app token for this user, issuer and audience is ac
   );
 });
 
-test("authenticated requests only read the published dashboard; originals and report routes are inaccessible", async () => {
-  const reads = [];
-  const hash = "a".repeat(64);
-  const handler = createHandler(async () => true);
+test("assets are allowlisted and never read archive objects", async () => {
+  let assetReads = 0;
   const config = {
-    ARCHIVE: {
-      async get(key) {
-        reads.push(key);
-        if (key === "dashboard/latest.json")
-          return {
-            json: async () => ({
-              version: 1,
-              sha256: hash,
-              snapshot: `dashboard/snapshots/${hash}.json`,
-            }),
-          };
-        return { body: '{"days":[],"private":"synthetic"}' };
-      },
-    },
-    ASSETS: {
-      fetch: async () =>
-        new Response("html", { headers: { "Content-Type": "text/html" } }),
-    },
+    get ARCHIVE() { throw new Error("Archive must not be accessed"); },
+    ASSETS: { fetch: async () => {
+      assetReads++;
+      return new Response("html", {headers: {"Content-Type": "text/html"}});
+    } },
   };
-  const response = await handler(req("/api/data"), config);
-  assert.equal(response.status, 200);
-  assert.equal((await response.json()).private, "synthetic");
-  assert.ok(response.headers.get("X-Dashboard-Served-At"));
-  assert.equal(response.headers.has("Access-Control-Allow-Origin"), false);
-  assert.match(
-    response.headers.get("Content-Security-Policy"),
-    /frame-ancestors 'none'/,
-  );
-  assert.deepEqual(reads, [
-    "dashboard/latest.json",
-    `dashboard/snapshots/${hash}.json`,
-  ]);
-  for (const path of [
-    "/auth/garmin_tokens.enc",
-    "/reports/daily.md",
-    "/raw/file",
-    "/.env",
-    "/api/hourly",
-  ]) {
-    assert.equal((await handler(req(path), config)).status, 404);
+  for (const path of ["/raw/file", "/.env", "/api/hourly", "/api/refresh", "/reports/daily.md"]) {
+    assert.equal((await serve(req(path), config)).status, 404);
   }
-  assert.equal(reads.length, 2);
-  assert.equal(
-    (await handler(req("/api/refresh", undefined, { method: "POST" }), config))
-      .status,
-    405,
-  );
-  assert.equal(
-    (
-      await handler(
-        req("/api/data", undefined, {
-          headers: { Origin: "https://attacker.example" },
-        }),
-        config,
-      )
-    ).status,
-    403,
-  );
-  const html = await handler(req("/"), config);
-  assert.equal(html.status, 200);
+  assert.equal(assetReads, 0);
+  const html = await serve(req("/"), config);
+  assert.equal(await html.text(), "html");
+  assert.match(html.headers.get("Content-Security-Policy"), /frame-ancestors 'none'/);
   assert.match(html.headers.get("Cache-Control"), /no-store/);
-  assert.equal(
-    (
-      await handler(
-        req("/", undefined, { headers: { "Sec-Fetch-Site": "cross-site" } }),
-        config,
-      )
-    ).status,
-    200,
-  );
+  const head = await serve(req("/", undefined, {method: "HEAD"}), config);
+  assert.equal(await head.text(), "");
+  assert.equal((await serve(req("/", undefined, {method: "POST"}), config)).status, 405);
 });
 
-test("malformed manifests cannot redirect reads into private archive keys", async () => {
-  const reads = [];
-  const handler = createHandler(async () => true);
-  const result = await handler(req("/api/data"), {
-    ARCHIVE: {
-      get: async (key) => {
-        reads.push(key);
-        return {
-          json: async () => ({
-            version: 1,
-            sha256: "a".repeat(64),
-            snapshot: "auth/garmin_tokens.enc",
-          }),
-        };
-      },
-    },
-  });
-  assert.equal(result.status, 503);
-  assert.deepEqual(reads, ["dashboard/latest.json"]);
-});
-
-test("storage errors are redacted and missing data is reported unavailable", async () => {
-  const handler = createHandler(async () => true);
-  for (const get of [
-    async () => null,
-    async () => {
-      throw new Error("secret/path");
-    },
+test("current data route rejects writes and cross-origin requests before storage", async () => {
+  for (const options of [
+    { method: "POST" },
+    { headers: {Origin: "https://attacker.example"} },
+    { headers: {"Sec-Fetch-Site": "cross-site"} },
   ]) {
-    const response = await handler(req("/api/data"), { ARCHIVE: { get } });
-    assert.equal(response.status, 503);
-    assert.doesNotMatch(await response.text(), /secret/);
+    const response = await serve(req("/api/data", undefined, options), {});
+    assert.equal(response.status, options.method ? 405 : 403);
   }
+});
+
+test("asset failures redact internal errors", async () => {
+  const response = await serveAssets(req("/"), {ASSETS: {
+    fetch: async () => {throw new Error("secret/path");},
+  }});
+  assert.equal(response.status, 503);
+  assert.doesNotMatch(await response.text(), /secret/);
 });

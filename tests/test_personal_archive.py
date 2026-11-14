@@ -562,3 +562,47 @@ def test_private_dashboard_requires_matching_access_redirect(monkeypatch, target
     else:
         with pytest.raises(SystemExit, match="Could not verify"):
             setup.check_private_dashboard(*args)
+
+
+@pytest.mark.parametrize("cloud", [False, True])
+def test_current_analysis_cli_selects_personal_archive(tmp_path, monkeypatch, capsys, cloud):
+    import local_analysis as analysis
+
+    root = tmp_path / "data" / ("personal-cloud" if cloud else "personal")
+    root.parent.mkdir()
+    archive_at(root)
+    monkeypatch.setattr(analysis, "PROJECT", tmp_path)
+    pulls = []
+    monkeypatch.setattr(
+        analysis,
+        "sync_archive",
+        lambda direction, source, config: pulls.append((direction, source, config)) or {},
+    )
+    argv = ["local_analysis.py", "refresh"]
+    config = tmp_path / "selected-installation.json"
+    if cloud:
+        argv += ["--personal-config", str(config)]
+    monkeypatch.setattr("sys.argv", argv)
+    analysis.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["source"] == "personal_api"
+    assert Path(result["database"]).is_symlink()
+    assert pulls == ([("pull", root, config)] if cloud else [])
+    assert not (tmp_path / "data/local").exists()
+
+
+def test_current_analysis_does_not_fall_back_to_historical_store(tmp_path, monkeypatch):
+    import local_analysis as analysis
+
+    monkeypatch.setattr(analysis, "PROJECT", tmp_path)
+    monkeypatch.setattr("sys.argv", ["local_analysis.py", "refresh"])
+    inspected = []
+
+    def absent_archive(root, *args):
+        inspected.append(root)
+        raise FileNotFoundError("Personal archive missing")
+
+    monkeypatch.setattr(analysis, "read_model", absent_archive)
+    with pytest.raises(FileNotFoundError):
+        analysis.main()
+    assert inspected == [tmp_path / "data/personal"]

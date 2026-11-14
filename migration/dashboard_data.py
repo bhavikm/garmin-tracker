@@ -5,7 +5,7 @@ import json
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from dashboard_metrics import (
+from migration.dashboard_metrics import (
     EXTRA_METRICS,
     api_hourly,
     enrich_rows,
@@ -13,7 +13,7 @@ from dashboard_metrics import (
     session_index,
     swim_detail,
 )
-from local_analysis import METRICS, TZ, daily_rows, number, read_db, timestamp
+from report_metrics import METRICS, TZ, daily_rows, number, read_db, timestamp
 
 METRIC_DEFINITIONS = (
     ("steps", "Steps", "steps", "Movement", 0, "daily"),

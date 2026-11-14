@@ -1,5 +1,6 @@
 """Stable archive encoding and private atomic file writes."""
 
+import contextlib
 import json
 import os
 from datetime import date, datetime
@@ -34,3 +35,16 @@ def private_write(path, content):
         f.flush()
         os.fsync(f.fileno())
     tmp.replace(path)
+
+
+@contextlib.contextmanager
+def local_lock(root):
+    # Only the POSIX analysis/recovery commands use this lock; portable tools can
+    # still import encoding and file helpers on other platforms.
+    import fcntl
+
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (root / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield

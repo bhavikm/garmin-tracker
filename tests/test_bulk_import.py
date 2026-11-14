@@ -7,7 +7,9 @@ from zipfile import ZipFile
 
 import pytest
 
-from bulk_import import (
+from migration.analysis import daily_rows, read_db, refresh
+from migration.archive import Archive
+from migration.bulk_import import (
     activity_payload,
     build,
     daily_payload,
@@ -16,8 +18,6 @@ from bulk_import import (
     publish,
     sleep_payload,
 )
-from local_analysis import daily_rows, read_db, refresh
-from tracker import Archive
 
 
 def make_export(path):

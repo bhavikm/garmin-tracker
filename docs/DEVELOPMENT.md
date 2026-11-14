@@ -17,8 +17,8 @@ Synthetic tests do not need Garmin credentials or live R2 access. Python legacy 
 use POSIX file locking and symlinks on macOS/Linux. For an existing local Personal API
 installation, start the server with `python3 setup_personal.py local --serve`; setup
 can install dependencies and collect data, so use it only when those effects are intended.
-For a legacy cache preview, `uv run python dashboard.py --cached` skips startup refresh
-and serves on loopback. See [the legacy dashboard guide](../DASHBOARD.md).
+For a legacy cache preview, `uv run python -m migration.dashboard --cached` skips startup refresh
+and serves on loopback. See [the legacy dashboard guide](HISTORICAL_DASHBOARD.md).
 
 ## Command boundaries
 
@@ -29,20 +29,16 @@ and serves on loopback. See [the legacy dashboard guide](../DASHBOARD.md).
 | `personal_sync.py pull` | Merges verified cloud data into the local portable archive. | Reads the selected D1/R2 installation. |
 | `personal_sync.py push` | Reads the local portable archive. | Merges missing objects/revisions into the selected cloud archive. |
 | `personal_transfer.py` | Builds/verifies a backup or restore. | Cloud endpoints read/write the selected installation when supplied. |
-| `personal_legacy.py` | Creates a new portable archive from a complete verified legacy bundle. | None. |
+| `python -m migration.convert` | Creates a new portable archive from a complete verified legacy bundle. | None. |
 | `local_analysis.py refresh`, `daily`, `weekly` with Personal API flags | Refreshes the mirror/cache; reports write bounded JSON evidence. | Reads D1/R2 with scoped credentials. |
-| `local_analysis.py` without Personal API flags | Refreshes the frozen legacy comparison cache. | Reads legacy R2 only. |
-| `dashboard.py` | Serves the legacy cache; `--cached` skips startup refresh. | Reads legacy R2 on refresh. |
-| `tracker.py login`, `sync` | Creates/refreshes a local session and archive. | Authenticates with Garmin and reads/downloads data; no R2 publication. |
-| `tracker.py status`, `import-fit` | Opens/creates the legacy database; import also preserves/decodes source files. | None. |
-| `tracker.py pull` | Recovers a checksum-verified legacy database into a fresh root. | Reads R2 only. |
-| `setup_env.py` | Creates a private `.env` template; refuses overwrite. | None. |
-| `bulk_import.py build` | Builds derived history from an original full-account export. | None. |
-| `bulk_import.py publish` | Reads and checks the prepared export. | Writes only legacy R2 `imports/`, with read-back verification. |
-| `dashboard_publish.py build` / `publish` | Prepares a legacy dashboard snapshot. | Build reads R2; explicit publish also writes/prunes its own `dashboard/` snapshots. |
+| `local_analysis.py` without cloud flags | Checks the local Personal API archive at `data/personal`. | None. |
+| `python -m migration.dashboard` | Serves the legacy cache; `--cached` skips startup refresh. | Reads legacy R2 on refresh. |
+| `python -m migration.recover pull` | Recovers a checksum-verified legacy database into a fresh root. | Reads R2 only. |
+| `python -m migration.setup_env` | Creates a private `.env` template; refuses overwrite. | None. |
+| `python -m migration.bulk_import build` | Builds derived history from an original full-account export. | None. |
+| `python -m migration.bulk_import publish` | Reads and checks the prepared export. | Writes only legacy R2 `imports/`, with read-back verification. |
 
-Run Python tools with `uv run python`. `tracker.py --data-dir DIR` goes before its
-subcommand. See [Legacy archive tools](LEGACY_ARCHIVE.md) for recovery and import
+Run Python tools with `uv run python`. Historical tools use `uv run python -m migration.NAME`. See [Legacy archive tools](LEGACY_ARCHIVE.md) for recovery and import
 commands. Analysis automations only read cloud data and write local caches/reports;
 they must not run collection, publication, setup or scheduling commands.
 
@@ -50,14 +46,14 @@ they must not run collection, publication, setup or scheduling commands.
 
 ```sh
 uv run pytest -q
-uv run ruff check *.py tests
-uv run ruff format --check *.py tests
+uv run ruff check *.py migration tests
+uv run ruff format --check *.py migration tests
 node --check dashboard_static/app.js
 node --test tests/*.test.cjs
 npm --prefix cloud_dashboard test
 npm --prefix cloud_dashboard run test:runtime
 # Build the current hosted entrypoint without deploying it:
-(cd cloud_dashboard && npx wrangler deploy --config personal/wrangler.json --dry-run --outdir ../data/personal-worker-build)
+npm --prefix cloud_dashboard run check
 ```
 
 The runtime smoke uses synthetic workerd, D1 and R2. Python tests include local HTTP
@@ -70,10 +66,10 @@ limited to `tests/`, excluding private dependency caches under `data/`.
 | --- | --- |
 | `tests/test_personal_archive.py`, `test_personal_legacy.py` | Portable archive transfer, sync, installer, reporting and legacy conversion. |
 | `cloud_dashboard/tests/personal.test.js`, `personal-runtime.mjs` | Collector/retry behavior, storage, projections, RPC scheduling and runtime I/O. |
-| `tests/test_tracker.py` | FIT/ZIP preservation, local collection, failed/partial streams and checksum-verified recovery; retired cloud commands fail before archive access. |
+| `tests/test_migration_archive.py` | FIT/ZIP preservation and checksum-verified recovery; collection commands fail before archive access. |
 | `tests/test_bulk_import.py` | Export units, partial coverage, ZIP validation, inferred HRV dates, precedence and explicit publication. |
-| `tests/test_local_analysis.py` | Read-only refresh, recovery, report windows, baselines and freshness. |
-| `tests/test_dashboard_*.py` | Legacy projection, metrics, HTTP restrictions, bounded FIT detail and snapshot publication. |
+| `tests/test_migration_analysis.py` | Historical read-only refresh, recovery, report windows, baselines and freshness. |
+| `tests/test_dashboard_*.py` | Legacy projection, metrics, HTTP restrictions, bounded FIT detail and local preparation. |
 | `tests/*.test.cjs`, `cloud_dashboard/tests/worker.test.js` | Browser calculations, missing/partial/zero values, cloud snapshot freshness and Access authentication. |
 
 For UI changes, check desktop and narrow layouts, controls, detail views, activities,

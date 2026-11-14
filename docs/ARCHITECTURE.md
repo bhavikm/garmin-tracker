@@ -45,11 +45,11 @@ Cloud collection runs independently of local report/transfer schedules.
 | `cloud_dashboard/personal/projection.js`, `view.js`, `metrics.json` | Shared normalized views, metadata, coverage and freshness. |
 | `cloud_dashboard/personal/migrations/0001_archive.sql` | Portable archive schema used by SQLite and D1. |
 | `personal_transfer.py`, `personal_sync.py` | Verified backup/restore and incremental synchronization, preserving destination-only data. |
-| `personal_legacy.py` | Converts a full verified legacy bundle without modifying its originals. |
+| `migration/convert.py` | Converts a full verified legacy bundle without modifying its originals. |
 | `personal_report.py`, `local_analysis.py`, `report_metrics.py` | Read-only cloud refresh, report-compatible SQLite cache, metric normalization and bounded evidence packets. |
 | `archive_io.py` | Private file writes and deterministic serialization shared by Python tools. |
 | `dashboard_static/` | Shared HTML/CSS/JavaScript UI, SVG charts, summary calculations and insights. |
-| `cloud_dashboard/worker.js` | Shared Access authentication plus the retained legacy snapshot viewer. |
+| `cloud_dashboard/http.js` | Shared Access authentication, security headers and frontend asset allowlist. |
 
 Node.js 24+ runs the local Personal API collector/server and Cloudflare development
 tools. Python 3.12 with `uv` runs the archive, installer and reporting tools. The
@@ -86,23 +86,21 @@ read-only credentials. Configuration templates never contain live keys. Keep R2
 private and restrict credentials to the intended bucket. HTTP access checks owner
 identity before serving assets or measurements; private responses use `no-store`.
 
-## Legacy compatibility
+## Historical migration tools
 
-`tracker.py` retains the local collector, FIT import, original-file preservation and
-read-only checkpoint recovery. Its R2 helper is also used by legacy readers and the
-explicit import/dashboard publishers. There is no legacy cloud collection or session
-publication entrypoint.
+The optional `migration/` package contains historical SQLite/FIT import, R2 checkpoint
+recovery, export mapping, comparison reports, local dashboard projection and conversion
+into the current portable format. It does not collect from Garmin or host a cloud
+snapshot publisher. `migration/storage.py` accesses the frozen private R2 archive;
+`migration/archive.py` preserves the original schema and raw bytes.
 
-`bulk_import.py` handles full-account exports. `dashboard_data.py`,
-`dashboard_metrics.py` and `dashboard_detail.py` project the legacy SQLite cache,
-including bounded on-demand FIT detail. `dashboard.py` serves that cache on loopback.
-The legacy `records`, `fit_files`, `fit_messages`, `completed`, `runs` and `settings`
-tables remain readable, as do the export provenance tables and frozen R2 manifests.
-See [Legacy archive tools](LEGACY_ARCHIVE.md) and [the local dashboard](../DASHBOARD.md).
+Current reporting imports shared file/locking helpers from `archive_io.py` and metric
+rules from `report_metrics.py`. It does not import the historical collector or readers.
+Without cloud flags, `local_analysis.py` selects `data/personal`; cloud flags explicitly
+select D1/R2 and `data/personal-cloud`. Existing report automation paths remain stable.
 
-The root Python files are scripts and importable modules. Preserve their CLI paths
-and imports when changing them: report automations use absolute paths, and caches
-are anchored to the project directory. Keep private files and source separate.
+The historical `records`, FIT, checkpoint and export provenance tables remain readable.
+See [Archive migration](LEGACY_ARCHIVE.md) and [the historical viewer](HISTORICAL_DASHBOARD.md).
 
 ## Data interpretation
 

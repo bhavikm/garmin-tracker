@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from personal_legacy import import_legacy
+from migration.convert import import_legacy
 from personal_report import evidence
 from personal_transfer import copy_archive, digest
 

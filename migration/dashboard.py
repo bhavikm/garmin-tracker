@@ -13,10 +13,11 @@ from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
-from dashboard_data import build_payload
-from dashboard_detail import build_hourly, hourly_history
-from local_analysis import PROJECT, refresh
-from tracker import R2, local_lock
+from archive_io import local_lock
+from migration.analysis import PROJECT, refresh
+from migration.dashboard_data import build_payload
+from migration.dashboard_detail import build_hourly, hourly_history
+from migration.storage import R2
 
 STATIC = PROJECT / "dashboard_static"
 ASSETS = {
@@ -153,7 +154,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     503,
                     {
                         "error": "The local archive is unavailable. Refresh from R2, or run "
-                        "uv run python local_analysis.py refresh and try again."
+                        "uv run python -m migration.analysis refresh and try again."
                     },
                 )
         else:

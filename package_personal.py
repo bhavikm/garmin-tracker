@@ -11,16 +11,18 @@ FILES = [
     "archive_io.py",
     "report_metrics.py",
     "personal_report.py",
+    "local_analysis.py",
     "personal_transfer.py",
     "personal_sync.py",
-    "personal_legacy.py",
+    "migration/__init__.py",
+    "migration/convert.py",
     "setup_personal.py",
     "dashboard_static/index.html",
     "dashboard_static/app.js",
     "dashboard_static/style.css",
     "dashboard_static/insights.js",
     "dashboard_static/summary.js",
-    "cloud_dashboard/worker.js",
+    "cloud_dashboard/http.js",
     "cloud_dashboard/package-lock.json",
     "cloud_dashboard/personal/collector.js",
     "cloud_dashboard/personal/garmin.js",
@@ -49,6 +51,7 @@ def build(path):
         "test": "node --test tests/personal.test.js",
         "test:runtime": "node tests/personal-runtime.mjs",
         "check": "wrangler deploy --config personal/wrangler.json --dry-run",
+        "deploy": "python3 ../setup_personal.py cloud",
     }
     with zipfile.ZipFile(path, "x", compression=zipfile.ZIP_DEFLATED) as out:
         for name in FILES:

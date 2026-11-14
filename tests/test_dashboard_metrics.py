@@ -9,8 +9,8 @@ from zipfile import ZipFile
 
 import pytest
 
-import dashboard_detail
-from dashboard_metrics import clock_hours, swim_detail
+from migration import dashboard_detail
+from migration.dashboard_metrics import clock_hours, swim_detail
 
 
 def test_clock_handles_midnight_and_refuses_to_guess_missing_timezone():

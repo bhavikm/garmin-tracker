@@ -5,7 +5,7 @@ import statistics
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 
-from local_analysis import TZ, number, timestamp
+from report_metrics import TZ, number, timestamp
 
 EXTRA_METRICS = (
     ("bedtime_hour", "Bedtime", "clock", "Sleep", 1, "sleep"),

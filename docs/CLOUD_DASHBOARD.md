@@ -33,15 +33,13 @@ before concluding that data was lost. No test/build result establishes live succ
 Archive backup, migration and restore commands are in
 [Personal API operations](PERSONAL_API.md#backup-and-moving-between-hosts).
 
-## Retained legacy viewer
+## Development commands
 
-The top-level `cloud_dashboard/worker.js` also serves prepared legacy R2 snapshots;
-its Access authentication is shared with the current application. The top-level
-`wrangler.json` and npm `check`/`deploy` scripts target that older viewer, not the
-Personal API collector. They are retained for explicitly requested legacy comparisons.
-Use `setup_personal.py cloud` for the current application.
+`npm --prefix cloud_dashboard run check` builds the current Personal API entrypoint
+without deploying. `npm --prefix cloud_dashboard run deploy` starts the same guided
+Cloudflare installer as `python3 setup_personal.py cloud`; it explicitly selects the
+account and installation. There is no separate snapshot-viewer deployment target.
 
-There is no scheduled legacy publisher. `dashboard_publish.py build` prepares a local
-comparison snapshot; `publish` is an explicit legacy-bucket write. The frozen archive
-and old published view can still be read, but neither should be mistaken for current
-collection. See [Legacy archive tools](LEGACY_ARCHIVE.md#legacy-snapshot-viewer).
+`cloud_dashboard/http.js` contains shared Access verification and the asset allowlist.
+Historical recovery views are prepared locally under `migration/`; they are not a
+second hosted application. See [Archive migration](LEGACY_ARCHIVE.md).

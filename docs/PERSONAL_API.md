@@ -86,7 +86,7 @@ Each run compares snapshots of the two indexes, transfers only missing indexed o
 
 ## Import a legacy recovery bundle
 
-`personal_legacy.py` converts a verified legacy recovery bundle into a **new** portable
+`python3 -m migration.convert` converts a verified legacy recovery bundle into a **new** portable
 archive without modifying its source. The bundle must contain `offline-dashboard/current.json`
 pointing to its combined SQLite database and `offline-dashboard/dashboard.json`, plus
 all referenced `raw/`, `snapshots/`, `imports/` and `state/latest.json` originals.
@@ -94,7 +94,7 @@ Validate the recovered dashboard against the legacy published snapshot before co
 The metadata records the database and export checksums. Do not use an analysis cache alone.
 
 ```sh
-python3 personal_legacy.py data/recovery/legacy data/legacy-migration
+python3 -m migration.convert data/recovery/legacy data/legacy-migration
 python3 personal_transfer.py data/legacy-migration data/backups/legacy-migration
 python3 personal_sync.py push --local data/legacy-migration --config CONFIG --credentials-file PRIVATE_JSON
 ```

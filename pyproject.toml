@@ -4,14 +4,16 @@ version = "0.1.0"
 description = "Private daily Garmin archive and SQLite analysis"
 requires-python = ">=3.12"
 dependencies = [
-  "garminconnect>=0.3.11,<0.4",
   "boto3>=1.40,<2",
   "garmin-fit-sdk>=21,<22",
   "python-dotenv>=1,<2",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8,<10", "ruff>=0.12,<1", "pyyaml>=6,<7", "jsonschema>=4,<5"]
+dev = [
+    "pytest>=8,<10",
+    "ruff>=0.12,<1",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
