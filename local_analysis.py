@@ -185,21 +185,49 @@ def main():
     load_dotenv(PROJECT / ".env")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("refresh", "daily", "weekly"))
+    parser.add_argument(
+        "--personal-config", type=Path, help="Read from this Personal API cloud archive"
+    )
+    parser.add_argument("--personal-root", type=Path, default=PROJECT / "data/personal-cloud")
+    parser.add_argument("--credentials-file", type=Path, help="Private read-only cloud credentials")
     args = parser.parse_args()
-    root = PROJECT / "data" / "local"
+    if args.credentials_file and not args.personal_config:
+        parser.error("--credentials-file requires --personal-config")
+    if not args.personal_root.resolve().is_relative_to((PROJECT / "data").resolve()):
+        parser.error("Analysis cache must remain under data/")
+    root = PROJECT / "data" / ("local-personal" if args.personal_config else "local")
     now = datetime.now(UTC)
     with local_lock(root):
-        metadata = refresh(R2(), root, now)
+        if args.personal_config:
+            from personal_report import evidence as personal_evidence
+            from personal_report import read_model
+            from personal_sync import load_credentials, sync_archive
+
+            if args.credentials_file:
+                load_credentials(args.credentials_file)
+            counts = sync_archive("pull", args.personal_root, args.personal_config)
+            metadata = read_model(args.personal_root, now, TZ)
+            metadata["downloaded"] = any(counts.values())
+            private_write(root / "current.json", (encode(metadata) + "\n").encode())
+            link = root / "analysis.sqlite.next"
+            link.unlink(missing_ok=True)
+            link.symlink_to(Path(metadata["database"]))
+            link.replace(root / "analysis.sqlite")
+        else:
+            metadata = refresh(R2(), root, now)
         output = {
             "database": str(root / "analysis.sqlite"),
             "downloaded": metadata["downloaded"],
             "cloud_last_success_at": metadata["manifest"].get("last_success_at"),
-            "history_included": "history" in metadata,
+            "history_included": bool(metadata.get("history")),
             "history_rebuilt": metadata.get("history_rebuilt", False),
         }
         if args.command != "refresh":
-            with contextlib.closing(read_db(Path(metadata["database"]))) as db:
-                evidence = packet(db, metadata, args.command, now)
+            if args.personal_config:
+                evidence = personal_evidence(args.personal_root, args.command, now, TZ, metadata)
+            else:
+                with contextlib.closing(read_db(Path(metadata["database"]))) as db:
+                    evidence = packet(db, metadata, args.command, now)
             directory = PROJECT / "data" / "reports" / args.command
             filename = f"{evidence['target_end']}-{now.strftime('%Y%m%dT%H%M%S%fZ')}.json"
             path = directory / filename

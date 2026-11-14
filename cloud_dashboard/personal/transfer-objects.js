@@ -90,7 +90,7 @@ try {
   for (const { object: key, sha256, bytes } of db
     .prepare("SELECT object,sha256,bytes FROM originals")
     .iterate()) {
-    if (!/^v1\/(json\/[a-f0-9]{64}|files\/\d+\/[a-f0-9-]{36})$/.test(key))
+    if (!/^v1\/((json|legacy)\/[a-f0-9]{64}|files\/\d+\/[a-f0-9-]{36})$/.test(key))
       throw new Error("Bad object key");
     const path = join(root, "objects", key);
     if (direction === "put") {

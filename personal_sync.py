@@ -9,9 +9,12 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
+from datetime import UTC, datetime
 from pathlib import Path
 
+from archive_io import encode, private_write
 from personal_transfer import OBJECT, SCHEMA, digest, export_index, transfer_objects, wrangler
 from setup_personal import DEFAULT_SCHEDULE_TIME, NODE, schedule, schedule_time
 
@@ -88,32 +91,41 @@ def sync_objects(direction, config, work):
         aws_secret_access_key=secret,
     )
     with closing(sqlite3.connect(work / "archive.sqlite")) as db:
-        for key, sha, size in db.execute("SELECT object,sha256,bytes FROM originals"):
-            path = object_path(work, key)
-            if direction == "put":
-                # Conditional PUT prevents retries or overlapping syncs from replacing original bytes.
-                with path.open("rb") as content:
-                    try:
-                        client.put_object(
-                            Bucket=bucket,
-                            Key=key,
-                            Body=content,
-                            ContentLength=size,
-                            IfNoneMatch="*",
-                        )
-                    except ClientError as exc:
-                        if exc.response["ResponseMetadata"]["HTTPStatusCode"] != 412:
-                            raise
-            response = client.get_object(Bucket=bucket, Key=key)
-            with closing(response["Body"]) as body:
-                if response["ContentLength"] != size:
-                    raise ValueError("Remote original size mismatch")
-                if direction == "get":
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    with path.open("xb") as output:
-                        shutil.copyfileobj(body, output)
-                elif hashlib.file_digest(body, "sha256").hexdigest() != sha:
-                    raise ValueError("Uploaded original checksum mismatch")
+        objects = db.execute("SELECT object,sha256,bytes FROM originals").fetchall()
+
+    def transfer(item):
+        key, sha, size = item
+
+        path = object_path(work, key)
+        if direction == "put":
+            # Conditional PUT prevents retries or overlapping syncs from replacing original bytes.
+            with path.open("rb") as content:
+                try:
+                    client.put_object(
+                        Bucket=bucket,
+                        Key=key,
+                        Body=content,
+                        ContentLength=size,
+                        IfNoneMatch="*",
+                    )
+                except ClientError as exc:
+                    if exc.response["ResponseMetadata"]["HTTPStatusCode"] != 412:
+                        raise
+        response = client.get_object(Bucket=bucket, Key=key)
+        with closing(response["Body"]) as body:
+            if response["ContentLength"] != size:
+                raise ValueError("Remote original size mismatch")
+            if direction == "get":
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("xb") as output:
+                    shutil.copyfileobj(body, output)
+            elif hashlib.file_digest(body, "sha256").hexdigest() != sha:
+                raise ValueError("Uploaded original checksum mismatch")
+
+    # Different immutable objects are independent; publish the index only after all finish.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for _ in pool.map(transfer, objects):
+            pass
 
 
 def sync_archive(direction, root, config):
@@ -201,7 +213,42 @@ def sync_archive(direction, root, config):
                 with local:
                     for statement in statements(delta):
                         local.execute(statement)
+        if not pushing:
+            cloud = connect(cloud_path)
+            receipt = {
+                "checked_r2_at": datetime.now(UTC).isoformat(),
+                "collection_failures": [
+                    {"kind": kind, "error": error}
+                    for kind, error in cloud.execute(
+                        "SELECT DISTINCT kind,error FROM jobs WHERE error IS NOT NULL"
+                    )
+                ],
+                "transferred": counts,
+            }
+            private_write(root / "sync-status.json", encode(receipt).encode())
         return counts
+
+
+def load_credentials(path):
+    path = path.resolve(strict=True)
+    if path.stat().st_mode & 0o077:
+        raise ValueError("Credentials file must be private (chmod 600)")
+    values = json.loads(path.read_text())
+    allowed = {
+        "CLOUDFLARE_API_TOKEN",
+        "GARMIN_SYNC_R2_ACCESS_KEY_ID",
+        "GARMIN_SYNC_R2_SECRET_ACCESS_KEY",
+        "CLOUDFLARE_ACCESS_CLIENT_ID",
+        "CLOUDFLARE_ACCESS_CLIENT_SECRET",
+    }
+    if (
+        not isinstance(values, dict)
+        or not values
+        or any(k not in allowed or not isinstance(v, str) or not v for k, v in values.items())
+    ):
+        raise ValueError("Unexpected credentials-file contents")
+    os.environ.update(values)
+    return path
 
 
 def main():
@@ -225,22 +272,7 @@ def main():
     )
     args = parser.parse_args()
     if args.credentials_file:
-        args.credentials_file = args.credentials_file.resolve(strict=True)
-        if args.credentials_file.stat().st_mode & 0o077:
-            parser.error("--credentials-file must be private (chmod 600)")
-        values = json.loads(args.credentials_file.read_text())
-        allowed = {
-            "CLOUDFLARE_API_TOKEN",
-            "GARMIN_SYNC_R2_ACCESS_KEY_ID",
-            "GARMIN_SYNC_R2_SECRET_ACCESS_KEY",
-            "CLOUDFLARE_ACCESS_CLIENT_ID",
-            "CLOUDFLARE_ACCESS_CLIENT_SECRET",
-        }
-        if not isinstance(values, dict) or any(
-            k not in allowed or not isinstance(v, str) or not v for k, v in values.items()
-        ):
-            parser.error("Unexpected credentials-file contents")
-        os.environ.update(values)
+        args.credentials_file = load_credentials(args.credentials_file)
     if args.schedule_time and not args.schedule:
         parser.error("--schedule-time requires --schedule")
     root, config = args.local.resolve(), args.config.resolve(strict=True)

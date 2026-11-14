@@ -39,7 +39,7 @@ export async function localStore(root) {
     },
   };
   function path(key) {
-    if (!/^v1\/(json\/[a-f0-9]{64}|files\/\d+\/[a-f0-9-]{36})$/.test(key))
+    if (!/^v1\/((json|legacy)\/[a-f0-9]{64}|files\/\d+\/[a-f0-9-]{36})$/.test(key))
       throw new Error("Invalid archive object");
     return join(root, "objects", key);
   }

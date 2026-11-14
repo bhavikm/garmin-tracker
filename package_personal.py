@@ -13,6 +13,7 @@ FILES = [
     "personal_report.py",
     "personal_transfer.py",
     "personal_sync.py",
+    "personal_legacy.py",
     "setup_personal.py",
     "dashboard_static/index.html",
     "dashboard_static/app.js",
@@ -36,6 +37,7 @@ FILES = [
     "cloud_dashboard/tests/personal.test.js",
     "cloud_dashboard/tests/personal-runtime.mjs",
     "tests/test_personal_archive.py",
+    "tests/test_personal_legacy.py",
 ]
 
 

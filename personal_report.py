@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -12,31 +11,55 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from archive_io import encode, private_write
-from report_metrics import bounds, packet, read_db
+from report_metrics import packet, read_db
 
 PROJECT = Path(__file__).resolve().parent
 
 
-def evidence(root, period, now, zone):
+def read_model(root, now, zone):
+    """Build a verified, queryable read model without changing archived originals."""
+    from personal_transfer import OBJECT, digest
+
     path = root / "archive.sqlite"
-    start, end = bounds(period, now.astimezone(zone).date())
     signature = hashlib.sha256()
     with closing(read_db(path)) as archive, closing(sqlite3.connect(":memory:")) as db:
         archive.execute("BEGIN")
-        db.execute("CREATE TABLE records(kind,record_key,payload,fetched_at)")
-        rows = archive.execute(
-            "SELECT kind,key,object,fetched FROM samples WHERE key BETWEEN ? AND ? "
-            "AND kind IN ('daily','sleep','hrv','heart_rate','activities') ORDER BY key,kind",
-            ((start - timedelta(days=28)).isoformat(), end.isoformat()),
+        db.execute(
+            "CREATE TABLE records(kind,record_key,payload,fetched_at,PRIMARY KEY(kind,record_key))"
         )
-        for kind, day, object_key, fetched in rows:
-            if not re.fullmatch(r"v1/json/[0-9a-f]{64}", object_key):
-                raise ValueError("Invalid JSON object reference")
-            content = (root / "objects" / object_key).read_bytes()
-            if hashlib.sha256(content).hexdigest() != object_key.rsplit("/", 1)[1]:
+
+        def original(key):
+            if not OBJECT.fullmatch(key):
+                raise ValueError("Invalid object reference")
+            expected = archive.execute(
+                "SELECT sha256,bytes FROM originals WHERE object=?", (key,)
+            ).fetchone()
+            file = root / "objects" / key
+            if not expected or not file.resolve().is_relative_to((root / "objects").resolve()):
+                raise ValueError("Missing or invalid original")
+            if file.stat().st_size != expected[1] or digest(file) != expected[0]:
                 raise ValueError("Report input checksum mismatch")
+            return file
+
+        legacy = archive.execute(
+            "SELECT object FROM samples WHERE kind='legacy_archive' AND key='archive'"
+        ).fetchone()
+        history = None
+        if legacy:
+            manifest = json.loads(original(legacy[0]).read_bytes())
+            signature.update(legacy[0].encode())
+            with closing(read_db(original(manifest["database"]))) as source:
+                db.executemany(
+                    "INSERT INTO records VALUES(?,?,?,?)",
+                    source.execute("SELECT kind,record_key,payload,fetched_at FROM records"),
+                )
+            history = manifest.get("history")
+        for kind, day, object_key, fetched in archive.execute(
+            "SELECT kind,key,object,fetched FROM samples "
+            "WHERE kind IN ('daily','sleep','hrv','heart_rate','activities') ORDER BY key,kind"
+        ):
+            raw = json.loads(original(object_key).read_bytes())
             signature.update(encode([kind, day, object_key, fetched]).encode())
-            raw = json.loads(content)
             records = [(kind, day, raw)]
             if kind == "sleep":
                 records = [(kind, day, {"dailySleepDTO": raw})]
@@ -49,55 +72,92 @@ def evidence(root, period, now, zone):
                     )
                 )
             elif kind == "activities":
+                # Remove stale legacy activity details when the new complete list changed.
+                db.execute(
+                    "DELETE FROM records WHERE kind='activity' AND substr(json_extract(payload,'$.startTimeLocal'),1,10)=?",
+                    (day,),
+                )
                 records = [("activity_list", day, raw)]
                 records.extend(("activity", str(a["activityId"]), a) for a in raw)
             db.executemany(
-                "INSERT INTO records VALUES(?,?,?,?)",
-                [(k, d, encode(v), fetched) for k, d, v in records],
+                "INSERT OR REPLACE INTO records VALUES(?,?,?,?)",
+                [
+                    (
+                        k,
+                        d,
+                        encode(
+                            {**v, "_source": "garmin_personal_api"} if isinstance(v, dict) else v
+                        ),
+                        fetched,
+                    )
+                    for k, d, v in records
+                ],
             )
+        db.commit()
         recent = (now.astimezone(zone).date() - timedelta(days=1)).isoformat()
         last = archive.execute(
             "SELECT max(fetched) FROM samples WHERE kind='daily' AND key>=?", (recent,)
         ).fetchone()[0]
-        failures = [
-            {"kind": k, "error": e}
-            for k, e in archive.execute(
-                "SELECT DISTINCT kind,error FROM jobs WHERE error IS NOT NULL"
-            )
-        ]
-        result = packet(
-            db,
-            {
-                "manifest": {
-                    "snapshot": "personal-v1",
-                    "sha256": signature.hexdigest(),
-                    "last_success_at": last,
-                    "report": {"failures": failures},
-                },
-                "database": str(path.resolve()),
-                "checked_at": now.isoformat(),
-            },
-            period,
-            now,
-            zone,
+        receipt_path = root / "sync-status.json"
+        receipt = json.loads(receipt_path.read_text()) if receipt_path.exists() else {}
+        failures = receipt.get(
+            "collection_failures",
+            [
+                {"kind": k, "error": e}
+                for k, e in archive.execute(
+                    "SELECT DISTINCT kind,error FROM jobs WHERE error IS NOT NULL"
+                )
+            ],
         )
-    result["freshness"] = {
-        "source": "personal_api",
-        "local_archive_checked_at": now.isoformat(),
-        "recent_daily_summary_fetched_at": last,
-        "collection_failures": failures,
-        "report_inputs_sha256": signature.hexdigest(),
+        target = root / "report-cache" / (signature.hexdigest() + ".sqlite")
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # Rebuild from verified originals; never trust a modified derived cache.
+        temporary = target.with_suffix(".next.sqlite")
+        temporary.unlink(missing_ok=True)
+        with closing(sqlite3.connect(temporary)) as output:
+            db.backup(output)
+        temporary.chmod(0o600)
+        temporary.replace(target)
+    return {
+        "database": str(target.resolve()),
+        "checked_at": receipt.get("checked_r2_at"),
+        "local_checked_at": now.isoformat(),
+        "history": history,
+        "manifest": {
+            "snapshot": "personal-v1",
+            "sha256": signature.hexdigest(),
+            "last_success_at": last,
+            "report": {"failures": failures},
+        },
     }
+
+
+def evidence(root, period, now, zone, metadata=None):
+    metadata = metadata or read_model(root, now, zone)
+    with closing(read_db(Path(metadata["database"]))) as db:
+        result = packet(db, metadata, period, now, zone)
+    result["freshness"].update(
+        {
+            "source": "personal_api",
+            "local_archive_checked_at": now.isoformat(),
+            "recent_daily_summary_fetched_at": metadata["manifest"]["last_success_at"],
+            "collection_failures": metadata["manifest"]["report"]["failures"],
+            "report_inputs_sha256": metadata["manifest"]["sha256"],
+        }
+    )
     result["warnings"] = [
         w.replace("cloud sync", "recent daily summary collection").replace(
             "cloud checkpoint", "Personal API archive"
         )
         for w in result["warnings"]
     ]
-    result["warnings"].append("All-day stress and breathing sample coverage is unavailable.")
     for row in result["target_days"] + result["baseline_days"]:
-        row["telemetry"]["stress"] = row["telemetry"]["respiration"] = None
-        row["record_sources"] = dict.fromkeys(row["record_sources"], "garmin_personal_api")
+        for kind in ("stress", "respiration"):
+            if row["record_sources"].get(kind) in (None, "garmin_personal_api"):
+                row["telemetry"][kind] = None
+    result["warnings"].append(
+        "Personal API summaries do not provide all-day stress and breathing sample coverage; preserved legacy telemetry remains separate."
+    )
     return result
 
 

@@ -176,6 +176,34 @@ test("missing credentials block every hosted path", async () => {
     );
 });
 
+test("legacy history retains gaps and detail while official streams take precedence", async (t) => {
+  const env = await setup(t);
+  const { archivePage } = await import("../personal/view.js");
+  const day = "2026-10-20";
+  const historical = {
+    day: { day, steps: 20, overnight_hrv_ms: null, training_load: 100,
+      sources: {steps: "export", training_load: "api"}, partial_metrics: ["steps"],
+      quality: {steps: "partial"}, methods: {}, telemetry: {stress: {usable: 8}} },
+    activities: [{id: "1", day, name: "old"}], hourly: [{day,hour:1}], fitness: [{day,value:50}],
+  };
+  await stmt(env.DB,"INSERT INTO samples VALUES('legacy_day',?,'2026-10-21T01:00:00Z',NULL,?)",day,JSON.stringify(historical)).run();
+  await stmt(env.DB,"INSERT INTO samples VALUES('legacy_archive','archive','2026-10-21T01:00:00Z',NULL,?)",JSON.stringify({method_changes: ["preserved"]})).run();
+  await stmt(env.DB,"INSERT INTO samples VALUES('daily',?,'2026-10-21T02:00:00Z',NULL,?)",day,JSON.stringify({steps:0,resting_hr_bpm:null})).run();
+  await stmt(env.DB,"INSERT INTO samples VALUES('activities',?,'2026-10-21T02:00:00Z',NULL,'[]')",day).run();
+  const result = await archivePage(env,"",new Date("2026-10-22T00:00:00Z"));
+  assert.equal(result.days[0].steps,0);
+  assert.equal(result.days[0].overnight_hrv_ms,null);
+  assert.equal(result.days[0].training_load,100);
+  assert.deepEqual(result.days[0].partial_metrics,[]);
+  assert.equal(result.days[0].sources.steps,"api");
+  assert.deepEqual(result.activities,[]);
+  assert.equal(result.hourly.length,1);
+  assert.equal(result.fitness.length,1);
+  assert.deepEqual(result.range,{start:day,end:day});
+  assert.equal(result.freshness.stale,true); // Imported history cannot refresh collection freshness.
+  assert.deepEqual(result.method_changes,["preserved"]);
+});
+
 test("daily run retries a transient failure after finishing other ready jobs", async (t) => {
   const env = await setup(t);
   const day = "2026-10-20";

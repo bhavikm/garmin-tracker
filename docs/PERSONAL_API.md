@@ -28,7 +28,7 @@ python3 personal_report.py weekly
 python3 personal_report.py daily
 ```
 
-These commands check the referenced objects, use the existing analysis rules, and write to the archive’s reports directory. They do not contact Garmin. Each report contains a local check time and a separate time for the latest recent daily collection. For cloud data, export a verified local copy first. Existing report automations may continue to target the legacy archive until migration.
+These commands check the referenced objects, use the existing analysis rules, and write to the archive’s reports directory. They do not contact Garmin. Each report contains a local check time and a separate time for the latest recent daily collection. For cloud data, pull a verified local copy first. Repository users can combine a read-only pull and report with `local_analysis.py weekly --personal-config CONFIG --personal-root data/personal-cloud --credentials-file PRIVATE_JSON`; see `ANALYSIS_GUIDE.md`. Existing automations need that explicit source selection when migrating.
 
 ## Cloudflare Free
 
@@ -76,9 +76,32 @@ python3 personal_sync.py pull --config cloud_dashboard/personal/wrangler.NAME.lo
 python3 personal_sync.py pull --config cloud_dashboard/personal/wrangler.NAME.local.json --schedule --schedule-time 05:30
 ```
 
-`--schedule` installs a daily macOS or Linux user job. Its default time is **04:00** on the computer’s clock. Rerun with a new time to change that direction’s timer. Each direction and archive pair has a separate service label, printed during installation. For unattended operation pass `--credentials-file /absolute/private/path/sync.json` when installing the schedule. Use a mode-600 JSON object outside Git. Only its path is stored in the scheduler definition. Set `CLOUDFLARE_API_TOKEN` for D1 export (and import for push). For a dashboard protected by Access, the direct R2 option uses `GARMIN_SYNC_R2_ACCESS_KEY_ID` and `GARMIN_SYNC_R2_SECRET_ACCESS_KEY` in that same file. Generate credentials restricted to the selected Garmin bucket, with read permission for pull or read/write for push. Install boto3 for this optional backend in the Python environment used by the scheduled command (`uv sync --frozen` in the repository or `python3 -m pip install boto3` in a virtual environment for the standalone distribution). The default storage backend uses a temporary Wrangler binding. It needs a usable Access login interactively or an authorized Access service token when run unattended. The computer must be available for either direction. A collection job and a transfer job are independent; choose times accordingly.
+`--schedule` installs a daily macOS or Linux user job. Its default time is **04:00** on the computer’s clock. Rerun with a new time to change that direction’s timer. Each direction and archive pair has a separate service label, printed during installation. For unattended operation pass `--credentials-file /absolute/private/path/sync.json` when installing the schedule. Use a mode-600 JSON object outside Git. Only its path is stored in the scheduler definition. Set `CLOUDFLARE_API_TOKEN` with D1 Read for pull, or D1 Write for push. Token-authenticated pulls use one read-only query for a consistent index snapshot; they do not require D1 export or interactive login. Cloudflare scopes D1 permission to the selected account. The API result-size limit is enforced; an oversized or incomplete snapshot fails without replacing the previous cache. For a dashboard protected by Access, the direct R2 option uses `GARMIN_SYNC_R2_ACCESS_KEY_ID` and `GARMIN_SYNC_R2_SECRET_ACCESS_KEY` in that same file. Generate credentials restricted to the selected Garmin bucket, with read permission for pull or read/write for push. Install boto3 for this optional backend in the Python environment used by the scheduled command (`uv sync --frozen` in the repository or `python3 -m pip install boto3` in a virtual environment for the standalone distribution). The default storage backend uses a temporary Wrangler binding. It needs a usable Access login interactively or an authorized Access service token when run unattended. The computer must be available for either direction. A collection job and a transfer job are independent; choose times accordingly.
 
 Each run compares snapshots of the two indexes, transfers only missing indexed originals, and merges new revisions. New objects are verified before publishing references. The newer fetch wins for a matching stream/key, with deterministic ordering on ties. Data present only at the destination is retained. The source snapshot defines the cutoff for that run. Rerunning safely picks up later changes or resumes after interruption. Each installation retains its own collection jobs, credentials, reports and settings. For a full handoff including collector checkpoints, use the restore command below.
+
+## Import a legacy recovery bundle
+
+`personal_legacy.py` converts a verified legacy recovery bundle into a **new** portable
+archive without modifying its source. The bundle must contain `offline-dashboard/current.json`
+pointing to its combined SQLite database and `offline-dashboard/dashboard.json`, plus
+all referenced `raw/`, `snapshots/`, `imports/` and `state/latest.json` originals.
+Validate the recovered dashboard against the legacy published snapshot before conversion.
+The metadata records the database and export checksums. Do not use an analysis cache alone.
+
+```sh
+python3 personal_legacy.py data/recovery/legacy data/legacy-migration
+python3 personal_transfer.py data/legacy-migration data/backups/legacy-migration
+python3 personal_sync.py push --local data/legacy-migration --config CONFIG --credentials-file PRIVATE_JSON
+```
+
+The converter retains source bytes in content-addressed `v1/legacy/` objects and keeps a
+manifest mapping the old names to those objects. Historical daily, hourly, activity and
+fitness views retain their source and partial-day flags. New Personal API records overlay
+matching supported fields, including nulls and zeroes, while the originals remain intact.
+Pull the merged cloud archive to a fresh folder and verify reports and charts before
+switching a report automation. Keep the old collector/store available until retirement
+is separately approved. An imported history date never establishes current collection freshness.
 
 ## Backup and moving between hosts
 
@@ -90,7 +113,7 @@ python3 personal_transfer.py --from-cloud cloud_dashboard/personal/wrangler.NAME
 python3 personal_transfer.py --to-cloud data/backups/first cloud_dashboard/personal/wrangler.NEW_NAME.local.json
 ```
 
-For cloud transfer, Wrangler uses D1 export/import and a short-lived authenticated remote binding to the installation’s named R2 bucket. Only this bucket is included in the transfer binding. Provisioning requires separate permissions. Restore to a freshly provisioned private bucket and empty migrated database. Deploy the destination with an empty cron list before importing. After verification, install the owner's key, set the timezone, stop the previous writer, and enable scheduling. To try the local backup, set `GARMIN_PERSONAL_DIR=data/backups/first` and start the local server. To stop local scheduling, remove the user launchd job or disable the systemd timer named `org.garmin-personal.sync`; the archive remains on disk.
+For cloud transfer, token-authenticated reads use the D1 query API; interactive reads fall back to Wrangler export. Writes use Wrangler import. R2 uses bucket-scoped S3 credentials when supplied, otherwise a short-lived authenticated remote binding to the installation’s named R2 bucket. Only this bucket is included in the transfer binding. Provisioning requires separate permissions. Restore to a freshly provisioned private bucket and empty migrated database. Deploy the destination with an empty cron list before importing. After verification, install the owner's key, set the timezone, stop the previous writer, and enable scheduling. To try the local backup, set `GARMIN_PERSONAL_DIR=data/backups/first` and start the local server. To stop local scheduling, remove the user launchd job or disable the systemd timer named `org.garmin-personal.sync`; the archive remains on disk.
 
 ## Verification commands
 

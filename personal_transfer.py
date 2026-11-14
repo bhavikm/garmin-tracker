@@ -13,13 +13,15 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import urllib.error
+import urllib.request
 from contextlib import closing
 from pathlib import Path
 
 from setup_personal import PERSONAL, WRANGLER
 
 TABLES = ("originals", "revisions", "samples", "jobs", "settings")
-OBJECT = re.compile(r"v1/(?:json/[a-f0-9]{64}|files/\d+/[a-f0-9-]{36})")
+OBJECT = re.compile(r"v1/(?:(?:json|legacy)/[a-f0-9]{64}|files/\d+/[a-f0-9-]{36})")
 SCHEMA = PERSONAL / "migrations/0001_archive.sql"
 
 
@@ -37,6 +39,10 @@ def wrangler(config, *args, capture=False):
 
 
 def transfer_objects(direction, config, root):
+    if os.getenv("GARMIN_SYNC_R2_ACCESS_KEY_ID") or os.getenv("GARMIN_SYNC_R2_SECRET_ACCESS_KEY"):
+        from personal_sync import sync_objects
+
+        return sync_objects(direction, config, root)
     subprocess.run(
         [
             "node",
@@ -74,6 +80,8 @@ def verify(db, root):
 
 
 def export_index(config, db, dump):
+    if os.getenv("CLOUDFLARE_API_TOKEN"):
+        return query_index(config, db)
     wrangler(
         config,
         "d1",
@@ -89,6 +97,71 @@ def export_index(config, db, dump):
     db.executescript(SCHEMA.read_text())
     # The SQL comes directly from the selected D1 database into this private directory.
     db.executescript(dump.read_text())
+
+
+def query_index(config, db):
+    """One SELECT reads a consistent snapshot with D1 Read permission only.
+
+    Cloudflare's export endpoint requires stronger permissions. The query endpoint
+    allows this bounded snapshot without a login, credential refresh, or cloud write.
+    It fails explicitly if the archive exceeds the API's result-size limit.
+    """
+    cfg = json.loads(config.read_text())
+    account = cfg.get("account_id", "")
+    database = next(b.get("database_id", "") for b in cfg["d1_databases"] if b["binding"] == "DB")
+    if not re.fullmatch(r"[a-f0-9]{32}", account) or not re.fullmatch(r"[a-f0-9-]{36}", database):
+        raise ValueError("Explicit account and database IDs are required")
+    db.executescript(SCHEMA.read_text())
+    columns = {
+        table: [row[1] for row in db.execute(f"PRAGMA table_info({table})")] for table in TABLES
+    }
+    counts = ",".join(f"(SELECT count(*) FROM {table})" for table in TABLES)
+    # D1 allows at most five terms in a compound SELECT. Carry the snapshot
+    # counts on each row instead of adding a sixth sentinel SELECT.
+    parts = [
+        f"SELECT '{table}' AS table_name,json_array({','.join(names)}) AS data,"
+        f"json_array({counts}) AS expected FROM {table}"
+        for table, names in columns.items()
+    ]
+    request = urllib.request.Request(
+        f"https://api.cloudflare.com/client/v4/accounts/{account}/d1/database/{database}/query",
+        data=json.dumps({"sql": " UNION ALL ".join(parts)}).encode(),
+        headers={
+            "Authorization": "Bearer " + os.environ["CLOUDFLARE_API_TOKEN"],
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            result = json.load(response)
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(
+            f"Read-only D1 snapshot failed (HTTP {exc.code}); check D1 Read permission and query-size limits"
+        ) from None
+    if (
+        not result.get("success")
+        or len(result.get("result", [])) != 1
+        or not result["result"][0].get("success")
+    ):
+        raise RuntimeError("Read-only D1 snapshot failed; no cache was published")
+    expected, found = [0] * len(TABLES), dict.fromkeys(TABLES, 0)
+    with db:
+        for row in result["result"][0]["results"]:
+            table, values = row["table_name"], json.loads(row["data"])
+            counts = json.loads(row["expected"])
+            if any(found.values()) and counts != expected:
+                raise ValueError("Inconsistent D1 snapshot counts")
+            expected = counts
+            if (
+                table not in columns
+                or not isinstance(values, list)
+                or len(values) != len(columns[table])
+            ):
+                raise ValueError("Unexpected D1 snapshot row")
+            db.execute(f"INSERT INTO {table} VALUES({','.join('?' for _ in values)})", values)
+            found[table] += 1
+        if expected != list(found.values()):
+            raise ValueError("Incomplete D1 snapshot; no cache was published")
 
 
 def copy_archive(source, destination, *, cloud_source=None):

@@ -11,6 +11,55 @@ from personal_report import evidence
 from personal_transfer import SCHEMA, copy_archive
 
 
+@pytest.mark.parametrize("truncate", [False, True])
+def test_readonly_d1_snapshot_is_consistent_and_rejects_truncation(tmp_path, monkeypatch, truncate):
+    import io
+
+    import personal_transfer as transfer
+
+    source = tmp_path / "source"
+    archive_at(source)
+    config = tmp_path / "cloud.json"
+    config.write_text(
+        json.dumps(
+            {
+                "account_id": "a" * 32,
+                "d1_databases": [{"binding": "DB", "database_id": "a" * 36}],
+            }
+        )
+    )
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "synthetic-read-only")
+
+    def request(req, **kwargs):
+        sql = json.loads(req.data)["sql"]
+        assert sql.count(" UNION ALL ") == 4
+        with sqlite3.connect(source / "archive.sqlite") as remote:
+            remote.execute("PRAGMA query_only=ON")
+            remote.row_factory = sqlite3.Row
+            rows = [dict(row) for row in remote.execute(sql)]
+        if truncate:
+            rows.pop()
+        return io.BytesIO(
+            json.dumps(
+                {
+                    "success": True,
+                    "result": [{"success": True, "results": rows}],
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(transfer.urllib.request, "urlopen", request)
+    with sqlite3.connect(":memory:") as local:
+        if truncate:
+            with pytest.raises(ValueError, match="Incomplete"):
+                transfer.query_index(config, local)
+            assert local.execute("SELECT count(*) FROM originals").fetchone()[0] == 0
+        else:
+            transfer.query_index(config, local)
+            transfer.verify(local, source)
+            assert local.execute("SELECT count(*) FROM samples").fetchone()[0] == 1
+
+
 def archive_at(root):
     root.mkdir()
     db = sqlite3.connect(root / "archive.sqlite")

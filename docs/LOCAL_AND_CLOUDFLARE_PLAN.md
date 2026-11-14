@@ -2,7 +2,23 @@
 
 Architecture proposal, 3 November 2026. The goal is one owner per installation, using the official Garmin Connect Personal API. Either installation can own collection, keep the original files, show the dashboard and survive a switch to the other environment. The cloud installation must collect and publish with the owner's computer turned off.
 
-## Implementation checkpoint · 3 November 2026
+## Migration checkpoint · 14 November 2026
+
+The guided installer was reviewed, tested and published. The existing isolated Cloudflare
+pilot now includes verified legacy originals and historical dashboard rows. Read-only
+D1/R2 pulls feed a queryable local report cache through `local_analysis.py`; the weekly
+report now uses that source independently of the collector. The daily report stays paused.
+The Render collector and its original store remain available; retirement is a separate step.
+
+The migration rehearsal verifies full cloud-to-local recovery and compares the completed
+week plus its earlier baseline with the legacy evidence. Live operational evidence and
+account-specific results stay in ignored `data/reports/cutover-2026-11-14/`. Scheduled
+collection has been observed, but successful high-percentile CPU remains above the
+published 10 ms Free budget. Do not interpret completed jobs as guaranteed CPU headroom.
+A new account installation and restore into a second live cloud destination remain
+separate adoption checks.
+
+## Earlier implementation checkpoint · 3 November 2026
 
 The API-only collector, local installer and scheduler option, offline reports, portable archive, private hosted dashboard and Cloudflare Free collector are implemented. See [installation and recovery](PERSONAL_API.md). Local and cloud use the same JavaScript client and display projection. The implemented viewer pages through up to 31 dates from D1 and combines them in the browser. R2 stores original payloads and activity files. This replaces the proposed monthly dashboard snapshot stage for new installations.
 

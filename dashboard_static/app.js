@@ -1541,6 +1541,8 @@
           throw new Error("Invalid archive page.");
         payload.days.push(...page.days);
         payload.activities.push(...page.activities);
+        payload.hourly.push(...(page.hourly || []));
+        payload.fitness.push(...(page.fitness || []));
         payload.next = page.next;
       }
       if (payload.provider === "personal")
