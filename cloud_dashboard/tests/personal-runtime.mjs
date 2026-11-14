@@ -11,8 +11,22 @@ const result = await build({
   import {seed,runOne} from "./personal/collector.js";
   import {serve} from "./personal/worker.js";
   import hosted from "./personal/entry.js";
+  export {GarminCollector} from "./personal/entry.js";
+  const originalFetch=fetch;
+  globalThis.fetch=async(url,init)=>{
+    if(String(url).startsWith("https://personal.connectapi.garmin.com/")) {
+      if(init.method==="POST") return new Response("synthetic.bearer");
+      return Response.json(String(url).includes("activitylist")?[]:{totalSteps:500});
+    }
+    return originalFetch(url,init);
+  };
   if(typeof hosted.scheduled!=="function") throw new Error("Missing hosted scheduler");
   export default { async fetch(req,env) {
+    if(new URL(req.url).pathname==="/tick") {
+      await hosted.scheduled({},env);
+      return new Response("ok");
+    }
+    if(new URL(req.url).pathname==="/hosted") return hosted.fetch(req,env);
     if(new URL(req.url).pathname!=="/exercise") return serve(req,env);
     const official=garminClient("example",async(url,init)=>{
       const req=new Request(url,init);
@@ -43,7 +57,8 @@ const mf = new Miniflare(
     script: result.outputFiles[0].text,
     d1Databases: ["DB"],
     r2Buckets: ["ARCHIVE"],
-    bindings: { GARMIN_TIMEZONE: "UTC" },
+    durableObjects: { COLLECTOR: { className: "GarminCollector", useSQLite: true } },
+    bindings: { GARMIN_TIMEZONE: "UTC", GARMIN_PERSONAL_API_KEY: "synthetic" },
   }),
 );
 try {
@@ -65,8 +80,15 @@ try {
   ).json();
   assert.equal(p.days[0].steps, 500);
   assert.equal(p.activities.length, 2);
+  assert.equal((await mf.dispatchFetch("https://test.invalid/hosted")).status, 403);
+  for(let i=0;i<3;i++) {
+    const tick=await mf.dispatchFetch("https://test.invalid/tick");
+    assert.equal(tick.status, 200, await tick.text());
+  }
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM jobs WHERE kind='daily' AND done=1 AND key=?")
+    .bind(new Date().toISOString().slice(0,10)).first()).n, 1);
   console.log(
-    "workerd D1, R2 known-length and chunked checksum/read-back and dashboard passed",
+    "workerd D1, R2 checksums, dashboard authorization and scheduled Durable Object RPC passed",
   );
 } finally {
   await mf.dispose();

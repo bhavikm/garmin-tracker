@@ -511,11 +511,19 @@ def test_guided_cloud_from_empty_account_and_resume(tmp_path, monkeypatch, bucke
     saved = setup.PERSONAL / "wrangler.garmin-test.local.json"
     old_config = json.loads(saved.read_text())
     old_config["main"] = "worker.js"
+    old_config.pop("durable_objects")
+    old_config.pop("migrations")
     saved.write_text(json.dumps(old_config))
     args.account_id = args.history_start = None
     setup.cloud(args, "Australia/Melbourne")
     assert deployments[0] == deployments[1]
     assert deployments[1]["main"] == "entry.js"
+    assert deployments[1]["durable_objects"]["bindings"] == [
+        {"name": "COLLECTOR", "class_name": "GarminCollector"}
+    ]
+    assert deployments[1]["migrations"] == [
+        {"tag": "collector-v1", "new_sqlite_classes": ["GarminCollector"]}
+    ]
     assert deployments[0]["vars"]["GARMIN_HISTORY_START"] == "2020-01-01"
     assert deployments[0]["triggers"]["crons"] and deployments[0]["preview_urls"] is False
     assert len(policy) == 1 and policy[0]["policies"][0]["include"] == [{"email": {"email": owner}}]

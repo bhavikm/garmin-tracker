@@ -464,6 +464,13 @@ def cloud(args, zone):
         )
     if config.get("main") == "worker.js":
         config["main"] = "entry.js"
+    if config.get("main") == "entry.js":
+        bindings = config.setdefault("durable_objects", {}).setdefault("bindings", [])
+        if not any(b.get("name") == "COLLECTOR" for b in bindings):
+            bindings.append({"name": "COLLECTOR", "class_name": "GarminCollector"})
+        migrations = config.setdefault("migrations", [])
+        if not any(m.get("tag") == "collector-v1" for m in migrations):
+            migrations.append({"tag": "collector-v1", "new_sqlite_classes": ["GarminCollector"]})
     dest.write_text(json.dumps(config, indent=2))
     receipt.parent.mkdir(parents=True, exist_ok=True)
     receipt.write_text(json.dumps(state))
