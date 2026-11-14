@@ -1,8 +1,8 @@
-# Local dashboard
+# Legacy local dashboard
 
-The prepared cloud-hosting adapter is described in
-[Private cloud dashboard](docs/CLOUD_DASHBOARD.md). It serves the same charts and
-calculated insights from scheduled snapshots; Codex reports stay local.
+This guide covers the Python viewer for the frozen legacy archive. For the current
+local or hosted application, use [Personal API setup](docs/PERSONAL_API.md). Both
+use the shared charts and insights; Codex reports stay local.
 
 From this project directory:
 

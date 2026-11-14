@@ -1,4 +1,4 @@
-"""Read-only Garmin collection. Private local files; optional R2 checkpointing."""
+"""Legacy local Garmin collection, FIT import, and read-only R2 checkpoint recovery."""
 
 import argparse
 import contextlib
@@ -22,7 +22,6 @@ from zoneinfo import ZoneInfo
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
-from cryptography.fernet import Fernet
 from dotenv import load_dotenv
 from garmin_fit_sdk import Decoder, Stream
 from garminconnect import Garmin
@@ -288,7 +287,7 @@ class R2:
     def restore(self, root):
         content, etag = self.get("state/latest.json")
         if content is None:
-            raise RuntimeError("Cloud not initialized; run bootstrap-cloud first")
+            raise RuntimeError("Legacy checkpoint state/latest.json is missing from this bucket")
         manifest = json.loads(content)
         db, _ = self.get(manifest["snapshot"])
         if db is None or hashlib.sha256(db).hexdigest() != manifest["sha256"]:
@@ -296,44 +295,9 @@ class R2:
         private_write(Path(root) / "analysis.sqlite", gzip.decompress(db))
         return manifest, etag
 
-    def publish(self, archive, report, previous=None, etag=None):
-        previous = previous or {}
-        # Raw originals are durable before a snapshot can reference them.
-        for path in sorted((archive.root / "raw").rglob("*")):
-            if path.is_file():
-                self.put(path.relative_to(archive.root).as_posix(), path.read_bytes())
-        payload = archive.snapshot()
-        key = f"snapshots/{report['run_id']}.sqlite.gz"
-        self.put(key, payload)
-        history = [key] + previous.get("history", [])
-        manifest = {
-            "snapshot": key,
-            "sha256": hashlib.sha256(payload).hexdigest(),
-            "history": history[:7],
-            "report": report,
-            "last_success_at": report["finished_at"]
-            if not report["failures"]
-            else previous.get("last_success_at"),
-        }
-        # A stale writer cannot replace a newer checkpoint.
-        condition = {"IfMatch": etag} if etag else {"IfNoneMatch": "*"}
-        self.put("state/latest.json", encode(manifest).encode(), **condition)
-        # Only retire snapshots explicitly referenced by our previous manifest.
-        for old_key in history[7:]:
-            if old_key.startswith("snapshots/") and old_key.endswith(".sqlite.gz"):
-                self.client.delete_object(Bucket=self.bucket, Key=old_key)
-
 
 def token_path(root):
     return Path(root) / "auth" / "garmin_tokens.json"
-
-
-def cipher():
-    return Fernet(os.environ["TOKEN_ENCRYPTION_KEY"].encode())
-
-
-def upload_tokens(store, root):
-    store.put("auth/garmin_tokens.enc", cipher().encrypt(token_path(root).read_bytes()))
 
 
 def login(root, interactive=False):
@@ -369,19 +333,12 @@ def main():
     parser.add_argument("--data-dir", type=Path, default=Path(os.getenv("DATA_DIR", "data")))
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("login", help="Interactive Garmin login; password is never saved")
-    sub.add_parser(
-        "push-session", help="Replace encrypted cloud session after re-login; cron must be idle"
-    )
     importer = sub.add_parser("import-fit", help="Import a wellness/activity FIT or ZIP locally")
     importer.add_argument("path", type=Path)
-    for name in ("sync", "cloud-sync"):
-        cmd = sub.add_parser(name)
-        cmd.add_argument("--start-date", type=date.fromisoformat)
-        cmd.add_argument("--batch-days", type=int, default=7)
-    sub.add_parser(
-        "bootstrap-cloud", help="Publish local archive and encrypted session to empty R2"
-    )
-    sub.add_parser("pull", help="Download the latest cloud database into a fresh local directory")
+    cmd = sub.add_parser("sync", help="Collect into the local legacy archive only")
+    cmd.add_argument("--start-date", type=date.fromisoformat)
+    cmd.add_argument("--batch-days", type=int, default=7)
+    sub.add_parser("pull", help="Recover a legacy R2 checkpoint into a fresh local directory")
     sub.add_parser("status")
     args = parser.parse_args()
     root = args.data_dir.resolve()
@@ -391,14 +348,6 @@ def main():
         if args.command == "login":
             login(root, interactive=True)
             print("Garmin session saved privately. Password was not stored.")
-            return 0
-        if args.command == "push-session":
-            store = R2()
-            existing, _ = store.get("state/latest.json")
-            if existing is None:
-                raise RuntimeError("Initialize the cloud archive before replacing its session")
-            upload_tokens(store, root)
-            print("Encrypted cloud session updated. No analysis data changed.")
             return 0
         if args.command == "pull":
             if (root / "analysis.sqlite").exists():
@@ -413,18 +362,6 @@ def main():
                 )
             )
             return 0
-        store = None
-        previous, etag = None, None
-        if args.command == "cloud-sync":
-            # The Render cron must be the sole cloud writer, including token refresh.
-            if os.getenv("RENDER") != "true":
-                raise RuntimeError("cloud-sync is reserved for the single Render cron service")
-            store = R2()
-            previous, etag = store.restore(root)
-            encrypted, _ = store.get("auth/garmin_tokens.enc")
-            if encrypted is None:
-                raise RuntimeError("Missing encrypted Garmin session")
-            private_write(token_path(root), cipher().decrypt(encrypted))
         archive = Archive(root)
         try:
             if args.command == "import-fit":
@@ -452,19 +389,6 @@ def main():
                         }
                     )
                 )
-            elif args.command == "bootstrap-cloud":
-                store = R2()
-                existing, _ = store.get("state/latest.json")
-                if existing is not None:
-                    raise RuntimeError("Cloud already initialized; refusing to overwrite")
-                upload_tokens(store, root)
-                report = {
-                    "run_id": uuid.uuid4().hex,
-                    "finished_at": now(),
-                    "failures": [{"kind": "bootstrap", "error": "DailySyncNotYetVerified"}],
-                }
-                store.publish(archive, report)
-                print("Cloud bootstrap completed. A live daily sync is still required.")
             else:
                 today = datetime.now(
                     ZoneInfo(os.getenv("GARMIN_TIMEZONE", "Australia/Melbourne"))
@@ -483,15 +407,8 @@ def main():
                     else requested
                 )
                 archive.setting("history_start", start.isoformat())
-                try:
-                    client = login(root)
-                    report = collect(archive, client, start, today, args.batch_days)
-                finally:
-                    # Persist refreshes even if collection fails. This cannot be a static env secret.
-                    if store and token_path(root).exists():
-                        upload_tokens(store, root)
-                if store:
-                    store.publish(archive, report, previous, etag)
+                client = login(root)
+                report = collect(archive, client, start, today, args.batch_days)
                 print(encode(report))
                 return 1 if report["failures"] else 0
         finally:

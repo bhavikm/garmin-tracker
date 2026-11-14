@@ -2,15 +2,16 @@
 
 ## Deployment boundary
 
-- Use a dedicated Render workspace for this project. The user explicitly excluded the
-  existing Render workspace that hosts PhotoStream.
-- Before any deployment, list workspaces, confirm the new destination with the user,
-  and supply its workspace ID explicitly. Never use a previously selected workspace
-  as an implicit destination.
+- Current collection and hosting use the Garmin Cloudflare installation. Select its
+  account and installation config explicitly; never infer a deployment destination.
+- The legacy Render cron is suspended and Blueprint auto-sync is off. Do not reactivate
+  it during repository work. If restoration is explicitly requested, list workspaces,
+  confirm the dedicated Garmin destination, and supply its workspace ID explicitly.
+  The PhotoStream workspace is excluded.
 - Do not modify PhotoStream services, environment groups, or credentials.
 - Keep the R2 bucket private and use a credential limited to the Garmin bucket.
 - Report local tests, GitHub publication, cloud bootstrap, and live scheduled execution
-  separately. A valid Blueprint or successful unit test is not live deployment proof.
+  separately. A successful build or unit test is not live deployment proof.
 
 ## Development
 

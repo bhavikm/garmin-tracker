@@ -104,8 +104,8 @@ manifest mapping the old names to those objects. Historical daily, hourly, activ
 fitness views retain their source and partial-day flags. New Personal API records overlay
 matching supported fields, including nulls and zeroes, while the originals remain intact.
 Pull the merged cloud archive to a fresh folder and verify reports and charts before
-switching a report automation. Keep the old collector/store available until retirement
-is separately approved. An imported history date never establishes current collection freshness.
+switching a report automation. Preserve the original recovery bundle and backups
+after cutover; stopping an old collector does not require deleting its archive. An imported history date never establishes current collection freshness.
 
 ## Backup and moving between hosts
 
@@ -127,4 +127,4 @@ npm --prefix cloud_dashboard test
 npm --prefix cloud_dashboard run test:runtime
 ```
 
-The runtime smoke uses synthetic data in workerd with D1 and R2. Verify live scheduled collection independently. The legacy full-account export and Render checkpoint use different storage formats. Retain those originals and the old deployment until the migration rehearsal is complete.
+The runtime smoke uses synthetic data in workerd with D1 and R2. Verify live scheduled collection independently. The legacy full-account export and collector checkpoint use different storage formats. Retain those originals and verified recovery bundles after migration.

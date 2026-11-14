@@ -1,152 +1,103 @@
 # Development guide
 
-Read [AGENTS.md](../AGENTS.md) for project constraints and
-[Architecture](ARCHITECTURE.md) for the source/storage map. User-facing commands and
-cloud setup remain in the [README](../README.md); reporting rules are in
-[ANALYSIS_GUIDE.md](../ANALYSIS_GUIDE.md).
+Read [AGENTS.md](../AGENTS.md) for constraints, [Architecture](ARCHITECTURE.md) for the
+source map and [Personal API setup](PERSONAL_API.md) for installation and operations.
+Reporting rules are in [ANALYSIS_GUIDE.md](../ANALYSIS_GUIDE.md).
 
-## Environment and local preview
+## Environment
 
-From the repository root, use Python 3.12 and the committed lockfile:
+Use Python 3.12 and Node.js 24+ with the committed lockfiles:
 
 ```sh
 uv sync --frozen
+npm --prefix cloud_dashboard ci
 ```
 
-The synthetic tests do not require Garmin login or live R2 access. The code uses
-POSIX file locking (`fcntl`) and local symlinks, as used on macOS/Linux.
-
-To preview an existing local cache without a startup network check:
-
-```sh
-uv run python dashboard.py --cached
-```
-
-Open <http://127.0.0.1:8765>. For a startup refresh from R2, omit `--cached`;
-the dashboard's Refresh button also reads R2. Use `--port 8766` for another port.
-Refresh needs local R2 configuration; cached viewing needs an existing valid cache.
-See [DASHBOARD.md](../DASHBOARD.md) for behavior when the cache is unavailable or stale.
+Synthetic tests do not need Garmin credentials or live R2 access. Python legacy tools
+use POSIX file locking and symlinks on macOS/Linux. For an existing local Personal API
+installation, start the server with `python3 setup_personal.py local --serve`; setup
+can install dependencies and collect data, so use it only when those effects are intended.
+For a legacy cache preview, `uv run python dashboard.py --cached` skips startup refresh
+and serves on loopback. See [the legacy dashboard guide](../DASHBOARD.md).
 
 ## Command boundaries
 
-These commands have different effects. A cache refresh is the normal path for
-viewing or reporting on stored data; collection and publication are separate tasks.
-
 | Command | Local effects | External effects |
 | --- | --- | --- |
-| `local_analysis.py refresh` | Validates/downloads snapshots and updates `data/local/`. | Reads R2 only. |
-| `local_analysis.py daily` / `weekly` | Refreshes first, then writes JSON evidence under `data/reports/`. | Reads R2 only. Written interpretation is a separate report workflow. |
-| `dashboard.py` | Refreshes and serves the analysis cache locally. `--cached` skips the startup refresh. | Reads R2 on refresh; no Garmin calls or cloud writes. |
-| `tracker.py status` | Reads collector counts; opening `Archive` can create its local directory/schema/database. | None. |
-| `tracker.py import-fit PATH` | Writes originals and decoded FIT data into the local collector archive. | None. |
-| `bulk_import.py build ARCHIVE.zip --root DIR --available-at TIMESTAMP` | Builds/replaces derived history output in `DIR`; preserves the source ZIP. | None. |
-| `tracker.py sync` | Collects into the local archive and may refresh local authentication. | Calls Garmin read/download APIs; does not publish to R2. |
-| `tracker.py pull` | Downloads a cloud database into a fresh collector root. Refuses to overwrite an existing database. | Reads R2 only. |
-| `setup_env.py` / `tracker.py login` | Creates private configuration / local session files. | Setup is local; login authenticates with Garmin. |
-| `tracker.py push-session` | Reads the local session. | Replaces encrypted R2 authentication; use only while cloud collection is idle. |
-| `tracker.py bootstrap-cloud` | Uses the prepared local archive/session. | Initializes an empty R2 live checkpoint and encrypted session. |
-| `tracker.py cloud-sync` | Restores cloud state into the collector root and collects updates. | Garmin reads plus R2 checkpoint/session publication and old snapshot pruning; guarded for Render execution. |
-| `bulk_import.py publish ARCHIVE.zip --root DIR` | Reads and checks the prepared history export. | Writes only R2 `imports/`, verifies uploads by reading them back, and conditionally updates its manifest. |
+| `setup_personal.py local` | Configures and collects into a local archive; optional server/scheduler. | Reads Garmin through the Personal API. |
+| `setup_personal.py cloud` | Saves ignored installation configuration. | Provisions/deploys the selected Cloudflare installation and can configure Access and scheduling. |
+| `personal_sync.py pull` | Merges verified cloud data into the local portable archive. | Reads the selected D1/R2 installation. |
+| `personal_sync.py push` | Reads the local portable archive. | Merges missing objects/revisions into the selected cloud archive. |
+| `personal_transfer.py` | Builds/verifies a backup or restore. | Cloud endpoints read/write the selected installation when supplied. |
+| `personal_legacy.py` | Creates a new portable archive from a complete verified legacy bundle. | None. |
+| `local_analysis.py refresh`, `daily`, `weekly` with Personal API flags | Refreshes the mirror/cache; reports write bounded JSON evidence. | Reads D1/R2 with scoped credentials. |
+| `local_analysis.py` without Personal API flags | Refreshes the frozen legacy comparison cache. | Reads legacy R2 only. |
+| `dashboard.py` | Serves the legacy cache; `--cached` skips startup refresh. | Reads legacy R2 on refresh. |
+| `tracker.py login`, `sync` | Creates/refreshes a local session and archive. | Authenticates with Garmin and reads/downloads data; no R2 publication. |
+| `tracker.py status`, `import-fit` | Opens/creates the legacy database; import also preserves/decodes source files. | None. |
+| `tracker.py pull` | Recovers a checksum-verified legacy database into a fresh root. | Reads R2 only. |
+| `setup_env.py` | Creates a private `.env` template; refuses overwrite. | None. |
+| `bulk_import.py build` | Builds derived history from an original full-account export. | None. |
+| `bulk_import.py publish` | Reads and checks the prepared export. | Writes only legacy R2 `imports/`, with read-back verification. |
+| `dashboard_publish.py build` / `publish` | Prepares a legacy dashboard snapshot. | Build reads R2; explicit publish also writes/prunes its own `dashboard/` snapshots. |
 
-Run Python scripts with `uv run python`. `tracker.py --data-dir DIR` is a global
-option placed **before** its subcommand. Full-account `--available-at` is the export
-email's availability timestamp, not the watch-sync time. Use the README runbook for
-authentication, bootstrap, publication, and deployment rather than running them as
-part of routine dashboard development.
-
-For analysis, refresh first and open the cache read-only:
-
-```sh
-uv run python local_analysis.py refresh
-sqlite3 -readonly data/local/analysis.sqlite < analysis.sql
-```
-
-Keep both data gaps and freshness visible in any interpretation. A healthy local
-HTTP endpoint does not prove that the collector or watch has supplied recent data.
+Run Python tools with `uv run python`. `tracker.py --data-dir DIR` goes before its
+subcommand. See [Legacy archive tools](LEGACY_ARCHIVE.md) for recovery and import
+commands. Analysis automations only read cloud data and write local caches/reports;
+they must not run collection, publication, setup or scheduling commands.
 
 ## Validation
 
-Run Python tests and lint after code changes. The full check set also covers the
-importer, local reporting, and dashboard:
-
 ```sh
 uv run pytest -q
-uv run ruff check tracker.py setup_env.py bulk_import.py local_analysis.py dashboard.py dashboard_data.py dashboard_metrics.py dashboard_detail.py tests
-uv run ruff format --check tracker.py setup_env.py bulk_import.py local_analysis.py dashboard.py dashboard_data.py dashboard_metrics.py dashboard_detail.py tests
+uv run ruff check *.py tests
+uv run ruff format --check *.py tests
 node --check dashboard_static/app.js
-node --check dashboard_static/summary.js
-node --check dashboard_static/insights.js
-node --test tests/dashboard_summary.test.cjs tests/dashboard_insights.test.cjs
+node --test tests/*.test.cjs
+npm --prefix cloud_dashboard test
+npm --prefix cloud_dashboard run test:runtime
+# Build the current hosted entrypoint without deploying it:
+(cd cloud_dashboard && npx wrangler deploy --config personal/wrangler.json --dry-run --outdir ../data/personal-worker-build)
 ```
 
-Node is only a development prerequisite for the JavaScript checks; there is no
-`npm install` or frontend build. Review formatting differences before applying a
-formatter, especially when the working tree already contains unrelated changes.
-For documentation-only changes, verify links and commands against the source.
-
-For UI changes, also check the real dashboard at desktop and narrow widths:
-overview tiles, opening/closing metric detail, date/grouping controls, filters,
-relationship charts, activities, reload behavior, and refresh failure states.
-Keep screenshots containing health data under ignored `data/`.
-Pytest discovery is restricted to `tests/` so private analysis dependency caches
-under `data/` do not contribute third-party test suites.
+The runtime smoke uses synthetic workerd, D1 and R2. Python tests include local HTTP
+servers; allow loopback access in restricted test environments. Test discovery is
+limited to `tests/`, excluding private dependency caches under `data/`.
 
 ### Test map
 
-| Test file | Main coverage |
+| Tests | Coverage |
 | --- | --- |
-| [`test_tracker.py`](../tests/test_tracker.py) | FIT/ZIP import, raw preservation, idempotency, endpoint checkpoints, partial failures, rate limits, R2 checksums/conditional writes/retention, and encrypted sessions. |
-| [`test_bulk_import.py`](../tests/test_bulk_import.py) | Export mappings and units, partial coverage, ZIP validation, HRV date matching, API precedence, and separate history publication. |
-| [`test_local_analysis.py`](../tests/test_local_analysis.py) | Read-only cloud refresh, cache recovery, report date windows, baselines, gaps, partial data, and freshness. |
-| [`test_dashboard_data.py`](../tests/test_dashboard_data.py) | Safe read-only projection, units, provenance, calendar gaps, observed zeros, and activity-list coverage. |
-| [`test_dashboard_server.py`](../tests/test_dashboard_server.py) | Asset/API access, Host/Origin restrictions, refresh header, cache failure behavior, and process health. |
-| [`dashboard_summary.test.cjs`](../tests/dashboard_summary.test.cjs) | Yesterday and 7/28-day windows, daylight-saving/leap dates, partial/missing/zero handling, activity deduplication, observed coverage, and input immutability. |
-| [`test_dashboard_metrics.py`](../tests/test_dashboard_metrics.py) | Recorded local clock time, active swim pace, ambiguous matches, and bounded hourly cache provenance/source preservation. |
-| [`dashboard_insights.test.cjs`](../tests/dashboard_insights.test.cjs) | Median/seasonal comparisons, coverage suppression, persistent changes, sleep regularity, incomplete intensity weeks, and exact calendar lags. |
+| `tests/test_personal_archive.py`, `test_personal_legacy.py` | Portable archive transfer, sync, installer, reporting and legacy conversion. |
+| `cloud_dashboard/tests/personal.test.js`, `personal-runtime.mjs` | Collector/retry behavior, storage, projections, RPC scheduling and runtime I/O. |
+| `tests/test_tracker.py` | FIT/ZIP preservation, local collection, failed/partial streams and checksum-verified recovery; retired cloud commands fail before archive access. |
+| `tests/test_bulk_import.py` | Export units, partial coverage, ZIP validation, inferred HRV dates, precedence and explicit publication. |
+| `tests/test_local_analysis.py` | Read-only refresh, recovery, report windows, baselines and freshness. |
+| `tests/test_dashboard_*.py` | Legacy projection, metrics, HTTP restrictions, bounded FIT detail and snapshot publication. |
+| `tests/*.test.cjs`, `cloud_dashboard/tests/worker.test.js` | Browser calculations, missing/partial/zero values, cloud snapshot freshness and Access authentication. |
 
-Tests use synthetic records and simulated services. Passing them is local proof;
-GitHub publication, cloud bootstrap/deployment, and successful live scheduled
-execution must each be verified and reported separately.
+For UI changes, check desktop and narrow layouts, controls, detail views, activities,
+reload and refresh failures. Keep account-data screenshots under ignored `data/`.
+For documentation changes, verify links and command names against source.
 
-## Where to make changes
+Local tests, GitHub publication, cloud bootstrap/deployment and live scheduled execution
+are separate evidence. A passing build does not prove the deployed collector has run.
 
-- **Collection or original archive behavior:** start in `tracker.py`; preserve raw
-  bytes, endpoint checkpoints, retry behavior, and conditional cloud publication.
-- **Historical export mapping:** start in `bulk_import.py`; preserve source values
-  and provenance, unit conversions, and API precedence in the combined cache.
-- **Health metrics or reporting:** start in `local_analysis.py` and the analysis
-  guide. Reuse its normalization in `dashboard_data.py`; keep missing, real zero,
-  source, and partial coverage distinct.
-- **Dashboard summaries:** adjust `summary.js` with calculation tests. A new metric
-  also needs its API projection/metadata and browser presentation reviewed.
-- **Dashboard insights:** `dashboard_metrics.py` projects additional source metrics;
-  `dashboard_detail.py` prepares the on-demand hourly cache; `insights.js` contains
-  pure comparison, coverage, lag, sleep and weekly-intensity calculations.
-- **Dashboard interaction or appearance:** use `app.js`, `index.html`, and
-  `style.css`; maintain the asset allowlist in `dashboard.py` if adding files.
+## Changes and dependencies
 
-Preserve root CLI paths: Render invokes `python tracker.py cloud-sync`, and local
-report instructions reference `local_analysis.py` by absolute path. A module move
-must account for `PROJECT`, `.env`, cache/static paths, imports, and tests.
+Collection changes start in `cloud_dashboard/personal/collector.js` and `garmin.js`;
+keep originals durable before references and preserve retry checkpoints. Hosted changes
+must retain the `entry.js` Durable Object boundary. Report changes use
+`personal_report.py`, `local_analysis.py` and `report_metrics.py`; retain provenance,
+partial dates and missing values. UI calculations live in `summary.js`/`insights.js`;
+interaction and presentation live in `app.js`, `index.html` and `style.css`.
 
-## Dependencies and private files
+`pyproject.toml` declares Python dependencies; update `uv.lock` with `uv lock` after
+intentional changes, then validate with `uv sync --frozen`. Node dependencies are
+locked in `cloud_dashboard/package-lock.json`. No separate pip requirements export
+is needed. Preserve existing CLI paths and project-relative cache/static paths.
 
-`pyproject.toml` declares dependencies; `uv.lock` locks them. After an intentional
-dependency change and lockfile update, regenerate the production export:
-
-```sh
-uv export --frozen --no-dev --no-emit-project -o requirements.txt
-```
-
-Render installs that export with `pip install --require-hashes -r requirements.txt`.
-Review the declaration, lockfile, and export together. Do not hand-edit the generated
-requirements or introduce a Node package/build system for ordinary static UI changes.
-
-Keep `.env`, session tokens, exports, SQLite databases, reports, and account-data
-screenshots out of Git. `.env.example` is the configuration template. Before any
-requested commit, inspect `git status --short` and `git diff`, stage source files
-explicitly, and review `git diff --cached` plus `git diff --cached --check`.
-
-Deployments must use the dedicated Garmin Render workspace, with its destination
-confirmed and workspace ID supplied explicitly as required by [AGENTS.md](../AGENTS.md).
-Never reuse the PhotoStream workspace, services, environment groups, or credentials.
+Keep `.env`, tokens, exports, databases, reports and private screenshots out of Git.
+Before a requested commit, inspect the diff, stage source files explicitly, and
+review `git diff --cached` and `git diff --cached --check`. Deployment uses an explicit
+Garmin Cloudflare account/config; never modify PhotoStream resources or credentials.

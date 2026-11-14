@@ -21,8 +21,8 @@ in the archive. The report cache exposes `records`; use the preserved legacy dat
 for historical export/FIT detail tables. Official responses take precedence for matching
 supported stream/date keys; missing measurements remain missing.
 
-The previous Render archive remains available for rollback and comparison. Omitting
-the Personal API flags selects that legacy source:
+The frozen legacy archive remains available for recovery and comparison. Omitting
+the Personal API flags selects that historical source, not current collection:
 
 ```sh
 uv run --project /Users/bhavik/projects/garmin-tracker python /Users/bhavik/projects/garmin-tracker/local_analysis.py daily
@@ -31,9 +31,9 @@ uv run --project /Users/bhavik/projects/garmin-tracker python /Users/bhavik/proj
 
 These legacy commands first check R2 and download a changed snapshot. `refresh` performs just
 that step for ad hoc queries. They do not call Garmin, download its session, or write
-to R2. Render writes the legacy store; the Cloudflare Worker writes the separate Personal
-API store. Analysis writes neither. Never use `tracker.py sync`, `cloud-sync`,
-`bootstrap-cloud`, or `push-session` in an analysis automation.
+to R2. The legacy store has no scheduled writer; the Cloudflare collector writes the
+separate Personal API store. Analysis writes neither. Never run collection, setup,
+publication or scheduling commands in an analysis automation.
 
 The legacy local query path is `data/local/analysis.sqlite`, a pointer to a validated,
 versioned database. `data/local/current.json` holds its provenance and the latest
@@ -46,7 +46,7 @@ database keeps API records in preference to export records with the same kind/ke
 
 The original full export is retained locally under `data/imports/` and privately in
 R2 under `imports/`. Its independent manifest is `imports/latest.json`; it does not
-replace Render's live checkpoint. Historical JSON is queryable in `export_documents`
+replace the frozen collector checkpoint. Historical JSON is queryable in `export_documents`
 with SQLite JSON functions. `export_files` indexes every archive member, including
 nested FIT files; `export_fit_summaries` contains HRV, sleep-assessment and activity-session
 messages. Detailed FIT time series remain in the original archive for on-demand decoding,

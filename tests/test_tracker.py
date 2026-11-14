@@ -7,9 +7,8 @@ from datetime import date
 from zipfile import ZipFile
 
 import pytest
-from botocore.exceptions import ClientError
-from cryptography.fernet import Fernet, InvalidToken
 
+import tracker
 from tracker import (
     DAILY,
     R2,
@@ -17,9 +16,6 @@ from tracker import (
     collect,
     encode,
     planned_days,
-    private_write,
-    token_path,
-    upload_tokens,
 )
 
 
@@ -109,93 +105,81 @@ def test_rate_limit_stops_collection(archive):
 
 
 class MemoryR2(R2):
-    def __init__(self):
-        self.objects = {}
-        self.client = self
-        self.bucket = "test"
-        self.reject_snapshot = False
+    def __init__(self, objects):
+        self.objects = objects
 
     def get(self, key):
         content = self.objects.get(key)
         return content, hashlib.sha256(content).hexdigest() if content is not None else None
 
-    def put(self, key, content, **conditions):
-        _, etag = self.get(key)
-        if conditions.get("IfNoneMatch") == "*" and etag is not None:
-            raise ClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject")
-        if "IfMatch" in conditions and conditions["IfMatch"] != etag:
-            raise ClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject")
-        if self.reject_snapshot and key.startswith("snapshots/"):
-            raise ConnectionError("upload interrupted")
-        self.objects[key] = content
 
-    def delete_object(self, Bucket, Key):
-        del self.objects[Key]
-
-
-def report(n, failed=False):
-    return {"run_id": str(n), "finished_at": str(n), "failures": ["failed"] if failed else []}
-
-
-def test_cloud_restore_and_failed_publish_preserve_last_snapshot(archive, tmp_path):
-    cloud = MemoryR2()
+@pytest.fixture
+def legacy_checkpoint(archive):
     archive.record("daily", "2026-10-04", {"totalSteps": 123})
-    cloud.publish(archive, report(1))
-    previous, etag = cloud.restore(tmp_path / "restore")
+    payload = archive.snapshot()
+    key = "snapshots/final.sqlite.gz"
+    manifest = {"snapshot": key, "sha256": hashlib.sha256(payload).hexdigest()}
+    return MemoryR2({"state/latest.json": encode(manifest).encode(), key: payload})
+
+
+def test_legacy_checkpoint_recovery_preserves_source(legacy_checkpoint, tmp_path):
+    before = legacy_checkpoint.objects.copy()
+    legacy_checkpoint.restore(tmp_path / "restore")
     with sqlite3.connect(tmp_path / "restore" / "analysis.sqlite") as db:
         assert db.execute("SELECT steps FROM daily_summary").fetchone() == (123,)
-    before = cloud.objects["state/latest.json"]
-    cloud.reject_snapshot = True
-    with pytest.raises(ConnectionError):
-        cloud.publish(archive, report(2), previous, etag)
-    assert cloud.objects["state/latest.json"] == before
+    assert legacy_checkpoint.objects == before
 
 
-def test_stale_writer_cannot_replace_newer_manifest(archive):
-    cloud = MemoryR2()
-    cloud.publish(archive, report(1))
-    raw, etag = cloud.get("state/latest.json")
-    old = json.loads(raw)
-    cloud.publish(archive, report(2), old, etag)
-    with pytest.raises(ClientError):
-        cloud.publish(archive, report(3), old, etag)
-    assert json.loads(cloud.get("state/latest.json")[0])["report"]["run_id"] == "2"
-
-
-def test_snapshot_retention_and_last_success(archive):
-    cloud = MemoryR2()
-    for i in range(10):
-        raw, etag = cloud.get("state/latest.json")
-        cloud.publish(archive, report(i, failed=(i == 9)), json.loads(raw) if raw else None, etag)
-    manifest = json.loads(cloud.get("state/latest.json")[0])
-    assert len(manifest["history"]) == 7
-    assert len([k for k in cloud.objects if k.startswith("snapshots/")]) == 7
-    assert manifest["last_success_at"] == "8"
-
-
-def test_corrupt_snapshot_not_installed(archive, tmp_path):
-    cloud = MemoryR2()
-    cloud.publish(archive, report(1))
-    cloud.objects["snapshots/1.sqlite.gz"] = b"corrupt"
+@pytest.mark.parametrize("failure", ["corrupt", "missing"])
+def test_invalid_snapshot_not_installed(legacy_checkpoint, tmp_path, failure):
+    if failure == "corrupt":
+        legacy_checkpoint.objects["snapshots/final.sqlite.gz"] = b"corrupt"
+    else:
+        del legacy_checkpoint.objects["snapshots/final.sqlite.gz"]
     with pytest.raises(RuntimeError, match="checksum"):
-        cloud.restore(tmp_path / "restore")
+        legacy_checkpoint.restore(tmp_path / "restore")
     assert not (tmp_path / "restore" / "analysis.sqlite").exists()
 
 
-def test_tokens_encrypted_separately_and_can_rotate(tmp_path, monkeypatch):
-    key = Fernet.generate_key()
-    monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", key.decode())
-    cloud = MemoryR2()
-    private_write(token_path(tmp_path), b'{"refresh_token":"private-session"}')
-    upload_tokens(cloud, tmp_path)
-    encrypted = cloud.get("auth/garmin_tokens.enc")[0]
-    assert b"private-session" not in encrypted
-    assert Fernet(key).decrypt(encrypted) == token_path(tmp_path).read_bytes()
-    with pytest.raises(InvalidToken):
-        Fernet(Fernet.generate_key()).decrypt(encrypted)
-    private_write(token_path(tmp_path), b'{"refresh_token":"rotated"}')
-    upload_tokens(cloud, tmp_path)
-    assert b"rotated" in Fernet(key).decrypt(cloud.get("auth/garmin_tokens.enc")[0])
+def test_missing_legacy_checkpoint_reports_recovery_error(tmp_path):
+    with pytest.raises(RuntimeError, match="Legacy checkpoint state/latest.json is missing"):
+        MemoryR2({}).restore(tmp_path / "restore")
+    assert not (tmp_path / "restore").exists()
+
+
+@pytest.mark.parametrize("command", ["cloud-sync", "bootstrap-cloud", "push-session"])
+def test_retired_cloud_commands_fail_before_accessing_archive(command, monkeypatch, tmp_path):
+    root = tmp_path / "unused"
+    monkeypatch.setattr(tracker, "load_dotenv", lambda: None)
+    monkeypatch.setattr("sys.argv", ["tracker.py", "--data-dir", str(root), command])
+    with pytest.raises(SystemExit) as exc:
+        tracker.main()
+    assert exc.value.code == 2
+    assert not root.exists()
+
+
+def test_local_sync_remains_local(monkeypatch, tmp_path):
+    root = tmp_path / "local"
+    client = FakeGarmin()
+    client.fail = False
+    monkeypatch.setattr(tracker, "load_dotenv", lambda: None)
+    monkeypatch.setattr(tracker, "login", lambda _: client)
+    monkeypatch.setattr(
+        tracker,
+        "collect",
+        lambda archive, client, start, end, batch: collect(
+            archive, client, end, end, batch, delay=0
+        ),
+    )
+
+    def unexpected_cloud_access():
+        pytest.fail("Local sync must not create an R2 client")
+
+    monkeypatch.setattr(tracker, "R2", unexpected_cloud_access)
+    monkeypatch.setattr("sys.argv", ["tracker.py", "--data-dir", str(root), "sync"])
+    assert tracker.main() == 0
+    with sqlite3.connect(root / "analysis.sqlite") as db:
+        assert db.execute("SELECT steps FROM daily_summary").fetchone() == (100,)
 
 
 def test_zip_paths_never_extracted(archive, monkeypatch):

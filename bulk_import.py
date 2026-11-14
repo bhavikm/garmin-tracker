@@ -310,7 +310,7 @@ def build(path, root, available_at):
 
 
 def publish(store, path, root):
-    """Only writes imports/; never replaces Render's state/latest.json or authentication."""
+    """Only writes imports/; never replaces the legacy checkpoint or authentication."""
     summary = json.loads((root / "summary.json").read_text())
     original = path.read_bytes()
     sha = digest(original)

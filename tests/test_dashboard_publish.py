@@ -2,11 +2,9 @@
 
 import json
 from datetime import UTC, datetime
-from types import SimpleNamespace
 
 import pytest
 
-import cloud_sync
 import dashboard_publish as publisher
 
 NOW = datetime(2026, 10, 23, tzinfo=UTC)
@@ -137,36 +135,3 @@ def test_historical_original_is_checksum_verified_before_decode(tmp_path):
             store, {"history": {"archive_sha256": digest, "original": key}}, tmp_path
         )
     assert not store.writes
-
-
-def test_cron_preserves_collection_failure_and_skips_dashboard(monkeypatch):
-    monkeypatch.setenv("RENDER", "true")
-    calls = []
-
-    def run(args, **kwargs):
-        calls.append(args)
-        return SimpleNamespace(returncode=3)
-
-    monkeypatch.setattr(cloud_sync.subprocess, "run", run)
-    assert cloud_sync.main() == 3
-    assert len(calls) == 1
-    assert calls[0][-1] == "cloud-sync"
-
-
-def test_cron_publishes_only_after_success_and_uses_separate_root(monkeypatch):
-    monkeypatch.setenv("RENDER", "true")
-    monkeypatch.setenv("DATA_DIR", "/tmp/synthetic-garmin")
-    calls = []
-
-    def run(args, **kwargs):
-        calls.append(args)
-        return SimpleNamespace(returncode=0 if len(calls) == 1 else 5)
-
-    monkeypatch.setattr(cloud_sync.subprocess, "run", run)
-    assert cloud_sync.main() == 5
-    assert calls[1][-3:] == ["publish", "--root", "/tmp/synthetic-garmin/dashboard"]
-
-
-def test_cron_cannot_accidentally_run_on_mac(monkeypatch):
-    monkeypatch.delenv("RENDER", raising=False)
-    assert cloud_sync.main() == 1
