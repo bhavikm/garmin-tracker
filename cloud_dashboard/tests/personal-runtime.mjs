@@ -34,7 +34,10 @@ const result = await build({
       return Response.json({totalSteps:500});
     });
     const client={read:async(kind,key)=>{
-      if(kind==="activities") return [{activityId:10,startTimeLocal:"2026-10-20T00:00:00"},{activityId:11,startTimeLocal:"2026-10-20T01:00:00"}];
+      if(kind==="activities") return [
+        {activityId:10,startTimeLocal:"2026-10-20T00:00:00",activityType:{typeKey:"lap_swimming"},poolLength:5000,unitOfPoolLength:{unitKey:"meter"}},
+        {activityId:11,startTimeLocal:"2026-10-20T01:00:00",activityType:{typeKey:"lap_swimming"},poolLength:2286,unitOfPoolLength:{unitKey:"yard"}}
+      ];
       if(kind==="file") return new Response(new Uint8Array(5*1024*1024+17),{headers:key==="10"?{"Content-Length":String(5*1024*1024+17)}:{}});
       return kind==="daily"?official.read(kind,key):null;
     }};
@@ -80,6 +83,7 @@ try {
   ).json();
   assert.equal(p.days[0].steps, 500);
   assert.equal(p.activities.length, 2);
+  assert.deepEqual(p.activities.map((a) => a.swim.pool_length_m), [50, 22.86]);
   assert.equal((await mf.dispatchFetch("https://test.invalid/hosted")).status, 403);
   for(let i=0;i<3;i++) {
     const tick=await mf.dispatchFetch("https://test.invalid/tick");

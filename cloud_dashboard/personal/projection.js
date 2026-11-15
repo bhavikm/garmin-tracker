@@ -10,18 +10,11 @@ function sleepClock(ms, bedtime) {
 }
 function swimSummary(a) {
   if (a.activityType?.typeKey !== "lap_swimming") return null;
-  const pool = value(a.poolLength, 1);
-  const unit = a.unitOfPoolLength?.unitKey;
   return {
     source: "activity_summary",
-    pool_length_m:
-      pool === null
-        ? null
-        : unit === "meter"
-          ? pool
-          : unit === "yard"
-            ? pool * 0.9144
-            : null,
+    // Activity-list poolLength is stored in centimetres. unitOfPoolLength is
+    // the display preference, not the scale of this stored measurement.
+    pool_length_m: divide(value(a.poolLength, 1), 100),
     swolf: value(a.averageSwolf, 1),
     elapsed_minutes: divide(value(a.elapsedDuration), 60),
     moving_minutes: divide(value(a.movingDuration), 60),

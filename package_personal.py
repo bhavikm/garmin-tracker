@@ -31,6 +31,7 @@ FILES = [
     "cloud_dashboard/personal/local-daily.js",
     "cloud_dashboard/personal/metrics.json",
     "cloud_dashboard/personal/projection.js",
+    "cloud_dashboard/personal/reproject.js",
     "cloud_dashboard/personal/view.js",
     "cloud_dashboard/personal/worker.js",
     "cloud_dashboard/personal/entry.js",

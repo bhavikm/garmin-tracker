@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { localStore, localFile } from "../personal/local-store.js";
@@ -8,6 +8,8 @@ import { DeferredJobError, seed, runOne, stmt } from "../personal/collector.js";
 import { drainDaily } from "../personal/local-daily.js";
 import hosted, { serve } from "../personal/worker.js";
 import { garminClient, ApiFailure } from "../personal/garmin.js";
+import { project } from "../personal/projection.js";
+import { activityUpdates, applyUpdates, updateSql } from "../personal/reproject.js";
 
 async function setup(t) {
   const path = await mkdtemp(join(tmpdir(), "garmin-synthetic-"));
@@ -16,8 +18,89 @@ async function setup(t) {
     store.close();
     await rm(path, { recursive: true, force: true });
   });
-  return { ...store, LOCAL: true, GARMIN_TIMEZONE: "Australia/Melbourne" };
+  return { ...store, root: path, LOCAL: true, GARMIN_TIMEZONE: "Australia/Melbourne" };
 }
+
+test("activity pool lengths are centimetres regardless of display preference", () => {
+  for (const [poolLength, unit, metres] of [
+    [5000, "meter", 50], [2500, "meter", 25], [2286, "yard", 22.86],
+    [5000, undefined, 50], [null, "meter", null], [undefined, "meter", null],
+    [0, "meter", null], [-1, "yard", null], ["5000", "meter", null],
+  ]) {
+    const [activity] = project("activities", [{
+      activityId: 1, startTimeLocal: "2026-10-20T10:00:00",
+      activityType: { typeKey: "lap_swimming" }, poolLength,
+      unitOfPoolLength: { unitKey: unit },
+    }]);
+    assert.equal(activity.swim.pool_length_m, metres);
+  }
+  assert.equal(project("activities", [{
+    activityId: 1, startTimeLocal: "2026-10-20T10:00:00",
+    activityType: { typeKey: "open_water_swimming" }, poolLength: 5000,
+  }])[0].swim, null);
+});
+
+async function oldSwimView(t) {
+  const env = await setup(t);
+  await seed(env.DB, "2026-10-20", "2026-10-21");
+  const swims = [
+    { activityId: 42, poolLength: 5000, unitOfPoolLength: { unitKey: "meter" } },
+    { activityId: 43, poolLength: 2286, unitOfPoolLength: { unitKey: "yard" } },
+  ].map((a) => ({
+    ...a, startTimeLocal: "2026-10-20T10:00:00",
+    activityType: { typeKey: "lap_swimming" }, activityName: "Swimmer's ? pool",
+    distance: 500, duration: 600,
+  }));
+  await runOne(env, { client: { read: async () => swims } });
+  const current = stmt(env.DB, "SELECT * FROM samples WHERE kind='activities'").first();
+  const wrong = JSON.parse(current.display);
+  wrong[0].swim.pool_length_m = 5000;
+  wrong[1].swim.pool_length_m = 2286 * 0.9144;
+  stmt(env.DB, "UPDATE samples SET display=? WHERE kind='activities'", JSON.stringify(wrong)).run();
+  return { env, current };
+}
+
+test("activity reprojection verifies originals, preserves archive state and is repeatable", async (t) => {
+  const { env, current } = await oldSwimView(t);
+  stmt(env.DB, "INSERT INTO samples VALUES('legacy_day','2026-10-19','old',NULL,?)",
+    JSON.stringify({ activities: [{ swim: { source: "fit", pool_length_m: 50 } }] })).run();
+  const originalPath = join(env.root, "objects", current.object);
+  const original = await readFile(originalPath);
+  const otherState = () => JSON.stringify(["jobs", "originals", "revisions"].map(
+    (table) => env.DB.prepare("SELECT * FROM " + table).all().results));
+  const before = otherState();
+  const updates = await activityUpdates(env.root);
+  assert.equal(updates.length, 1);
+  assert.equal(JSON.parse(stmt(env.DB, "SELECT display FROM samples WHERE kind='activities'").first().display)[0].swim.pool_length_m, 5000);
+  assert.equal(applyUpdates(env.root, updates), 1);
+  const row = stmt(env.DB, "SELECT * FROM samples WHERE kind='activities'").first();
+  assert.deepEqual(row, current);
+  assert.equal(otherState(), before);
+  assert.deepEqual(await readFile(originalPath), original);
+  assert.equal(JSON.parse(stmt(env.DB, "SELECT display FROM samples WHERE kind='legacy_day'").first().display).activities[0].swim.pool_length_m, 50);
+  assert.equal(applyUpdates(env.root, updates), 0);
+  assert.deepEqual(await activityUpdates(env.root), []);
+});
+
+test("exported activity repair SQL quotes values and skips concurrently changed samples", async (t) => {
+  const { env, current } = await oldSwimView(t);
+  const updates = await activityUpdates(env.root);
+  const sql = updateSql(updates).trim().slice(0, -1);
+  // Same SQL is accepted by SQLite locally and D1 remotely, including ? and apostrophes.
+  assert.equal(env.DB.prepare(sql).run().meta.changes, 1);
+  assert.equal(stmt(env.DB, "SELECT display FROM samples WHERE kind='activities'").first().display, current.display);
+  stmt(env.DB, "UPDATE samples SET display=?,fetched=? WHERE kind='activities'", "[]", "2026-10-22T00:00:00Z").run();
+  assert.equal(applyUpdates(env.root, updates), 0);
+  assert.equal(env.DB.prepare(sql).run().meta.changes, 0);
+  assert.equal(stmt(env.DB, "SELECT display FROM samples WHERE kind='activities'").first().display, "[]");
+});
+
+test("activity repair refuses corrupted originals before preparing updates", async (t) => {
+  const { env, current } = await oldSwimView(t);
+  await writeFile(join(env.root, "objects", current.object), "[]");
+  await assert.rejects(activityUpdates(env.root), /checksum mismatch/);
+  assert.equal(JSON.parse(stmt(env.DB, "SELECT display FROM samples WHERE kind='activities'").first().display)[0].swim.pool_length_m, 5000);
+});
 test("official-only collection, original verification, gap semantics and replay", async (t) => {
   const env = await setup(t),
     day = "2026-10-20",

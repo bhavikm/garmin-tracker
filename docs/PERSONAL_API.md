@@ -107,6 +107,39 @@ Pull the merged cloud archive to a fresh folder and verify reports and charts be
 switching a report automation. Preserve the original recovery bundle and backups
 after cutover; stopping an old collector does not require deleting its archive. An imported history date never establishes current collection freshness.
 
+## Rebuild saved activity display values
+
+If an older installation shows a 50 m pool as 5,000 m, update the source and
+rebuild its derived activity views. The activity-list API stores pool length in
+centimetres, independently of the preferred display unit. Original JSON and FIT
+files, collection timestamps and jobs are preserved. Missing lengths remain missing.
+
+For a local installation, preview then apply:
+
+```sh
+node cloud_dashboard/personal/reproject.js data/personal
+node cloud_dashboard/personal/reproject.js data/personal --apply
+```
+
+For Cloudflare, deploy the updated collector first, pull a fresh archive using
+the existing private sync credentials, then generate and apply a guarded patch:
+
+```sh
+python3 personal_sync.py pull --local data/personal-cloud --config CONFIG --credentials-file PRIVATE_JSON
+node cloud_dashboard/personal/reproject.js data/personal-cloud --sql data/activity-projections.sql
+cloud_dashboard/node_modules/.bin/wrangler d1 execute DB --remote --config CONFIG --file data/activity-projections.sql
+```
+
+The SQL file contains private activity data; keep it under ignored `data/` and do
+not commit it. Each update checks the original reference, fetch time and previous
+display value, so a concurrent collection or repeated patch cannot overwrite a
+newer sample. Pull again after applying; if concurrent collection skipped an
+update, regenerate the patch from the refreshed archive. Preview returns zero
+candidates once the views match the current projection. Run the local `--apply`
+command on previously synced local copies too: sync preserves fetch timestamps
+and does not guarantee that a derived-only correction wins its tie-break.
+Refresh the dashboard.
+
 ## Backup and moving between hosts
 
 The SQLite tables in D1 and on disk share one schema. The transfer CLI copies every indexed original, revision and checkpoint and verifies SHA-256. A verified local backup is a runnable archive. Secrets, generated reports and local machine settings are separate.
