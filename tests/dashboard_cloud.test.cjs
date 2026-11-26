@@ -3,7 +3,30 @@ const assert = require("node:assert/strict");
 const {
   currentCloudSnapshot,
   buildOverview,
+  canPrepareHourly,
 } = require("../dashboard_static/summary.js");
+
+test("imported historical metadata cannot enable preparation in either Personal API mode", () => {
+  const history = { available: true, files: 0 };
+  for (const mode of ["local", "cloud"]) {
+    assert.equal(canPrepareHourly({
+      provider: "personal",
+      delivery: { mode },
+      hourly_history: history,
+    }), false);
+  }
+  assert.deepEqual(history, { available: true, files: 0 });
+});
+
+test("the historical local viewer can still prepare an available unprocessed export", () => {
+  const payload = { hourly_history: { available: true, files: 0 } };
+  assert.equal(canPrepareHourly(payload), true);
+  assert.equal(canPrepareHourly({ ...payload, delivery: { mode: "cloud" } }), false);
+  assert.equal(canPrepareHourly({ hourly_history: { available: true, files: 12 } }), false);
+  assert.equal(canPrepareHourly({ hourly_history: { available: false, files: 0 } }), false);
+  assert.equal(canPrepareHourly({}), false);
+  assert.equal(canPrepareHourly(null), false);
+});
 
 test("cloud snapshot uses viewing date and ages stale evidence without changing measurements", () => {
   const original = {

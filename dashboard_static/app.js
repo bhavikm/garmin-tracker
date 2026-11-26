@@ -709,7 +709,7 @@
       : archive.provider === "personal"
         ? "The Personal API does not provide the all-day stress samples for this chart."
         : "Hourly records have not been prepared for this archive.";
-    $("prepare-hourly").hidden = !history.available || history.files > 0;
+    $("prepare-hourly").hidden = !summaries.canPrepareHourly(archive);
     $("prepare-hourly").disabled = preparingHourly;
     $("prepare-hourly").textContent = preparingHourly
       ? "Preparing local history…"
@@ -730,10 +730,10 @@
       .join("");
     if (!preparingHourly)
       $("hourly-status").textContent =
-        `${plural(new Set(hours.map((h) => h.day)).size, "day")} contribute to this slice; counts above each hour show eligible days. ${history.files ? `Prepared history examined ${history.files} indexed monitoring files (bounded to the latest 1,000 by filename sequence); ${history.errors || 0} decode failures. This is not exhaustive historical coverage.` : archive.delivery?.mode === "cloud" ? "Historical detail is prepared by the scheduled cloud job when an export is available." : "Historical detail can be prepared locally from the original export."}`;
+        `${plural(new Set(hours.map((h) => h.day)).size, "day")} contribute to this slice; counts above each hour show eligible days. ${history.files ? `Prepared history examined ${history.files} indexed monitoring files (bounded to the latest 1,000 by filename sequence); ${history.errors || 0} decode failures. This is not exhaustive historical coverage.` : archive.provider === "personal" || archive.delivery?.mode === "cloud" ? "Historical detail is shown when included in an imported archive." : "Historical detail can be prepared locally from the original export."}`;
   }
   async function prepareHourly() {
-    if (preparingHourly) return;
+    if (preparingHourly || !summaries.canPrepareHourly(archive)) return;
     preparingHourly = true;
     renderHourly();
     $("hourly-status").textContent =

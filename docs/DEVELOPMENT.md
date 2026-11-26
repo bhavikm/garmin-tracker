@@ -13,6 +13,12 @@ uv sync --frozen
 npm --prefix cloud_dashboard ci
 ```
 
+The default `dev` dependency group includes the optional `migration` group so the
+full test suite can exercise historical readers. For current runtime dependencies
+only, use `uv sync --frozen --no-dev`. To add historical tools without development
+dependencies, use `uv sync --frozen --no-dev --group migration` and run them with
+`uv run --no-dev --group migration python -m migration.NAME`.
+
 Synthetic tests do not need Garmin credentials or live R2 access. Python legacy tools
 use POSIX file locking and symlinks on macOS/Linux. For an existing local Personal API
 installation, start the server with `python3 setup_personal.py local --serve`; setup

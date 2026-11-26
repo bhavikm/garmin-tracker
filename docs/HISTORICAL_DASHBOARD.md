@@ -7,7 +7,7 @@ use the shared charts and insights; Codex reports stay local.
 From this project directory:
 
 ```sh
-uv sync --frozen
+uv sync --frozen --group migration
 uv run python -m migration.dashboard
 ```
 
@@ -15,7 +15,7 @@ Open <http://127.0.0.1:8765>. Leave the terminal running; press Ctrl+C to stop.
 Use `--port 8766` if the default port is already in use. The server binds only to
 `127.0.0.1` and has no public deployment or hosted frontend dependencies.
 
-Startup checks the private R2 archive through `local_analysis.refresh`, downloads
+Startup checks the private R2 archive through `migration.analysis.refresh`, downloads
 changed snapshots, and reads the validated local SQLite cache in read-only mode.
 The dashboard's **Refresh** button checks R2 again. Neither operation collects from
 Garmin, accesses Garmin session tokens, uploads records, or changes cloud settings.

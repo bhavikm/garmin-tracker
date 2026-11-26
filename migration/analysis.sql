@@ -1,4 +1,6 @@
--- Run: sqlite3 data/analysis.sqlite < analysis.sql
+-- Historical archive only; not the current Personal API report cache.
+-- From the repository root:
+-- sqlite3 -readonly data/local/analysis.sqlite < migration/analysis.sql
 .headers on
 .mode column
 
@@ -6,7 +8,7 @@
 SELECT message_type, COUNT(*) AS messages
 FROM fit_messages GROUP BY message_type ORDER BY messages DESC;
 
--- These summaries populate after API collection.
+-- Preserved historical summaries from the frozen archive.
 SELECT * FROM daily_summary ORDER BY day DESC LIMIT 14;
 SELECT * FROM sleep_summary ORDER BY day DESC LIMIT 14;
 SELECT activity_id, sport, start_local, distance_m, duration_seconds

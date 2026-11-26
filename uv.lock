@@ -54,27 +54,33 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "boto3" },
-    { name = "garmin-fit-sdk" },
-    { name = "python-dotenv" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "garmin-fit-sdk" },
     { name = "pytest" },
+    { name = "python-dotenv" },
     { name = "ruff" },
+]
+migration = [
+    { name = "garmin-fit-sdk" },
+    { name = "python-dotenv" },
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "boto3", specifier = ">=1.40,<2" },
-    { name = "garmin-fit-sdk", specifier = ">=21,<22" },
-    { name = "python-dotenv", specifier = ">=1,<2" },
-]
+requires-dist = [{ name = "boto3", specifier = ">=1.40,<2" }]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "garmin-fit-sdk", specifier = ">=21,<22" },
     { name = "pytest", specifier = ">=8,<10" },
+    { name = "python-dotenv", specifier = ">=1,<2" },
     { name = "ruff", specifier = ">=0.12,<1" },
+]
+migration = [
+    { name = "garmin-fit-sdk", specifier = ">=21,<22" },
+    { name = "python-dotenv", specifier = ">=1,<2" },
 ]
 
 [[package]]

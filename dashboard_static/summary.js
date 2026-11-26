@@ -231,6 +231,17 @@
     });
   }
 
+  function canPrepareHourly(payload) {
+    const history = payload?.hourly_history;
+    return Boolean(
+      payload &&
+      payload.provider !== "personal" &&
+      payload.delivery?.mode !== "cloud" &&
+      history?.available &&
+      !(history.files > 0),
+    );
+  }
+
   function currentCloudSnapshot(payload, servedAt) {
     if (payload.delivery?.mode !== "cloud") return payload;
     const now = new Date(servedAt);
@@ -279,6 +290,7 @@
     ACTIVITY_METRICS,
     buildOverview,
     activityDays,
+    canPrepareHourly,
     currentCloudSnapshot,
   });
 });

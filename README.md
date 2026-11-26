@@ -38,7 +38,10 @@ See [Personal API operations](docs/PERSONAL_API.md) and the
 
 Historical export readers and conversion tools live under `migration/`. They preserve
 originals and can convert a verified recovery bundle to the current portable archive.
-New installations do not need them. See [Archive migration](docs/LEGACY_ARCHIVE.md).
+New installations do not need them. Their extra Python dependencies are in the
+optional `migration` group; `uv sync --frozen --no-dev` installs only current runtime
+dependencies. The default development environment includes migration dependencies
+for testing. See [Archive migration](docs/LEGACY_ARCHIVE.md).
 
 ## Development
 

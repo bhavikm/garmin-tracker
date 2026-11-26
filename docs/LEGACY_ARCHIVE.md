@@ -24,7 +24,7 @@ From the repository root, install Python 3.12 dependencies and optionally create
 private configuration for the frozen R2 bucket:
 
 ```sh
-uv sync --frozen
+uv sync --frozen --group migration
 uv run python -m migration.setup_env
 uv run python -m migration.recover --data-dir data/recovery/checkpoint pull
 ```
@@ -39,7 +39,7 @@ credentials private. The current Personal API archive uses its own config.
 
 ```sh
 uv run python -m migration.analysis refresh
-sqlite3 -readonly data/local/analysis.sqlite < analysis.sql
+sqlite3 -readonly data/local/analysis.sqlite < migration/analysis.sql
 uv run python -m migration.dashboard --cached
 uv run python -m migration.prepare build --root data/recovery/legacy/offline-dashboard
 ```
