@@ -19,6 +19,7 @@
 
 - Use Python 3.12 via `uv sync --frozen`.
 - Run `uv run pytest -q` and `uv run ruff check *.py migration tests` for code changes.
+  For `menubar/` (Swift) changes run `menubar/test.sh`. Its fixtures must stay synthetic.
   Include `local_analysis.py` in the lint/format checks when changing local reporting.
 - Preserve original data and distinguish missing metrics from zero values.
 - Never commit `.env`, tokens, health exports, screenshots containing account data,

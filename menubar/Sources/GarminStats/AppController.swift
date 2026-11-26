@@ -1,0 +1,453 @@
+import AppKit
+import GarminStatsCore
+
+@MainActor
+final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    nonisolated static let bundleID = "org.garmin-tracker.menubar"
+    /// A named suite so the app bundle and the `--print` command share preferences.
+    /// (Inside the app bundle that domain is already the standard one.)
+    nonisolated(unsafe) static let defaults = Bundle.main.bundleIdentifier == bundleID
+        ? UserDefaults.standard : UserDefaults(suiteName: bundleID) ?? .standard
+
+    nonisolated static func builder(_ prefs: Preferences) -> SnapshotBuilder {
+        SnapshotBuilder(heartRateWindowMinutes: prefs.heartRateWindowMinutes,
+                        usesMetric: Locale.current.measurementSystem != .us)
+    }
+
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let fixture = FixtureTransport.fromEnvironment()
+    private lazy var service = StatsService(transport: fixture ?? URLSessionTransport())
+    private let keyStore = KeyStore()
+    private var prefs = Preferences.load(AppController.defaults)
+    private var state = ServiceState()
+    private var key: String?
+    private var ticker: Timer?
+    private var refreshing = false
+    /// A refresh requested while one was running (e.g. a new key); runs when it finishes.
+    private var pendingRefresh: Bool?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if let id = Bundle.main.bundleIdentifier,
+           NSRunningApplication.runningApplications(withBundleIdentifier: id).count > 1 {
+            NSApp.terminate(nil)
+            return
+        }
+        let menu = NSMenu()
+        menu.delegate = self
+        menu.autoenablesItems = false
+        statusItem.menu = menu
+        statusItem.button?.imagePosition = .imageOnly
+        key = fixture == nil ? keyStore.read() : "fixture"
+        render()
+        // A minute tick covers the refresh interval, day changes and missed timers during sleep.
+        ticker = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshIfDue() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(10))
+                self?.refresh()
+            }
+        }
+        refresh()
+        if key == nil { promptForKey() }
+    }
+
+    // MARK: Refresh
+
+    private func refreshIfDue() {
+        let now = Date()
+        let interval = TimeInterval(prefs.refreshMinutes * 60)
+        let dayChanged = state.snapshot.map { $0.day != calendarDay(now) } ?? false
+        if dayChanged || state.lastAttempt.map({ now.timeIntervalSince($0) >= interval - 5 }) ?? true {
+            refresh()
+        } else {
+            render()
+        }
+    }
+
+    private func refresh(force: Bool = false) {
+        guard !refreshing else {
+            pendingRefresh = (pendingRefresh ?? false) || force
+            return
+        }
+        refreshing = true
+        render()
+        let builder = Self.builder(prefs)
+        let key = self.key
+        Task {
+            state = await service.refresh(key: key, builder: builder, force: force)
+            refreshing = false
+            render()
+            if let pending = pendingRefresh {
+                pendingRefresh = nil
+                refresh(force: pending)
+            }
+        }
+    }
+
+    // MARK: Menu bar
+
+    private func render() {
+        guard let button = statusItem.button else { return }
+        let segments = Self.segments(prefs: prefs, state: state, hasKey: key != nil)
+        button.image = StatusImage.make(segments)
+        let summary = segments.map(\.1).joined(separator: ", ")
+        button.setAccessibilityLabel("Garmin stats: " + summary)
+        button.toolTip = tooltip()
+    }
+
+    nonisolated static func segments(prefs: Preferences, state: ServiceState,
+                                     hasKey: Bool) -> [(String?, String)] {
+        var segments: [(String?, String)]
+        if !hasKey {
+            segments = [("heart.text.square", "Set key")]
+        } else if state.snapshot == nil {
+            segments = [("heart.text.square", state.error == nil ? "…" : "!")]
+        } else if prefs.barStats.isEmpty {
+            segments = [("heart.text.square", "")]
+        } else {
+            segments = barSegments(state.snapshot, stats: prefs.barStats).map { kind, text in
+                prefs.showIcons ? (kind.symbol, text) : (nil, "\(kind.shortLabel) \(text)")
+            }
+        }
+        // Keep showing the last good values, flagged, when the latest refresh failed.
+        if state.error != nil && state.snapshot != nil { segments.append(("exclamationmark.triangle", "")) }
+        return segments
+    }
+
+    private func tooltip() -> String {
+        var lines = ["Garmin Stats"]
+        if let success = state.lastSuccess { lines.append("Updated \(time(success))") }
+        if let error = state.error { lines.append(error.message) }
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: Menu
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let today = Date().formatted(.dateTime.weekday(.wide).day().month(.abbreviated))
+        menu.addItem(label("Garmin · \(today)", bold: true))
+        menu.addItem(label(statusLine()))
+        if let latest = state.snapshot?.latestHeartRateSample {
+            menu.addItem(label("Newest watch reading \(time(latest))"))
+        }
+        menu.addItem(.separator())
+
+        for kind in StatKind.allCases {
+            let reading = state.snapshot?.reading(kind)
+            let item = NSMenuItem(title: kind.title, action: #selector(toggleStat(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = kind.rawValue
+            item.state = prefs.shows(kind) ? .on : .off
+            item.image = symbol(kind.symbol, size: 13)
+            item.attributedTitle = statTitle(kind.title, reading?.detail ?? "—")
+            item.toolTip = prefs.shows(kind) ? "Click to hide from the menu bar" : "Click to show in the menu bar"
+            menu.addItem(item)
+        }
+        menu.addItem(label("Click a stat to show or hide it in the menu bar"))
+        menu.addItem(.separator())
+
+        menu.addItem(choiceMenu("Heart rate average", Preferences.heartRateWindows,
+                                prefs.heartRateWindowMinutes, #selector(setWindow(_:))))
+        menu.addItem(choiceMenu("Refresh every", Preferences.refreshIntervals,
+                                prefs.refreshMinutes, #selector(setInterval(_:))))
+        let icons = action("Show icons", #selector(toggleIcons))
+        icons.state = prefs.showIcons ? .on : .off
+        menu.addItem(icons)
+        menu.addItem(.separator())
+
+        let refresh = action("Refresh now", #selector(refreshNow), key: "r")
+        refresh.isEnabled = key != nil && !refreshing
+        menu.addItem(refresh)
+        if prefs.dashboardURL != nil {
+            menu.addItem(action("Open dashboard", #selector(openDashboard), key: "d"))
+        }
+        menu.addItem(action(prefs.dashboardURL == nil ? "Set dashboard address…" : "Change dashboard address…",
+                            #selector(promptForDashboard)))
+        menu.addItem(action(key == nil ? "Add Garmin API key…" : "Replace Garmin API key…",
+                            #selector(promptForKey)))
+        if key != nil { menu.addItem(action("Remove Garmin API key", #selector(removeKey))) }
+        if Bundle.main.bundleIdentifier != nil {
+            let login = action("Open at login", #selector(toggleLogin))
+            login.state = LoginItem.isEnabled ? .on : .off
+            menu.addItem(login)
+        }
+        menu.addItem(.separator())
+        menu.addItem(action("Quit Garmin Stats", #selector(quit), key: "q"))
+    }
+
+    private func statusLine() -> String {
+        if key == nil { return "No Garmin Personal API key saved" }
+        if refreshing { return "Updating…" }
+        var text = state.lastSuccess.map { "Updated \(time($0))" } ?? "Not updated yet"
+        if let error = state.error {
+            text += " · " + error.message
+            if let retry = state.retryAt { text += ", retry \(time(retry))" }
+        }
+        return text
+    }
+
+    private func label(_ text: String, bold: Bool = false) -> NSMenuItem {
+        let item = NSMenuItem(title: text, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        if bold {
+            item.attributedTitle = NSAttributedString(string: text, attributes: [
+                .font: NSFont.menuFont(ofSize: 0).withWeight(.semibold),
+                .foregroundColor: NSColor.labelColor,
+            ])
+        }
+        return item
+    }
+
+    private func action(_ title: String, _ selector: Selector, key: String = "") -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: selector, keyEquivalent: key)
+        item.target = self
+        return item
+    }
+
+    private func choiceMenu(_ title: String, _ values: [Int], _ current: Int, _ selector: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: "\(title): \(current) min", action: nil, keyEquivalent: "")
+        let submenu = NSMenu()
+        for value in values {
+            let choice = action("\(value) minutes", selector)
+            choice.tag = value
+            choice.state = value == current ? .on : .off
+            submenu.addItem(choice)
+        }
+        item.submenu = submenu
+        return item
+    }
+
+    private func statTitle(_ title: String, _ detail: String) -> NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.tabStops = [NSTextTab(textAlignment: .left, location: 170)]
+        let text = NSMutableAttributedString(string: title + "\t", attributes: [
+            .font: NSFont.menuFont(ofSize: 0), .paragraphStyle: style,
+        ])
+        text.append(NSAttributedString(string: detail, attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular),
+            .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: style,
+        ]))
+        return text
+    }
+
+    private func time(_ date: Date) -> String {
+        Calendar.current.isDateInToday(date)
+            ? date.formatted(date: .omitted, time: .shortened)
+            : date.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    // MARK: Actions
+
+    @objc private func toggleStat(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let kind = StatKind(rawValue: raw) else { return }
+        prefs.setShown(kind, !prefs.shows(kind))
+        savePreferences()
+    }
+
+    @objc private func setWindow(_ sender: NSMenuItem) {
+        prefs.heartRateWindowMinutes = sender.tag
+        savePreferences()
+        let builder = Self.builder(prefs)
+        Task {
+            state = await service.rebuild(builder: builder)
+            render()
+        }
+    }
+
+    @objc private func setInterval(_ sender: NSMenuItem) {
+        prefs.refreshMinutes = sender.tag
+        savePreferences()
+    }
+
+    @objc private func toggleIcons() {
+        prefs.showIcons.toggle()
+        savePreferences()
+    }
+
+    @objc private func refreshNow() { refresh(force: true) }
+
+    @objc private func openDashboard() {
+        if let url = prefs.dashboardURL { NSWorkspace.shared.open(url) }
+    }
+
+    @objc private func promptForDashboard() {
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.placeholderString = "https://garmin-personal.example.workers.dev"
+        field.stringValue = prefs.dashboardURL?.absoluteString ?? ""
+        let response = ask("Dashboard address",
+                           "The private dashboard opened from this menu. Leave empty to remove it.",
+                           field: field)
+        guard response == true else { return }
+        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+            prefs.dashboardURL = nil
+        } else if let url = Preferences.validDashboardURL(text) {
+            prefs.dashboardURL = url
+        } else {
+            inform("Use an https:// address (or http://127.0.0.1 for a local dashboard).")
+            return
+        }
+        savePreferences()
+    }
+
+    @objc private func promptForKey() {
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.placeholderString = "Personal API key"
+        let saved = ask(
+            "Garmin Personal API key",
+            "Create a key in Garmin Connect → Settings → Personal API, then paste it here. "
+                + "It is stored in your login keychain and only sent to Garmin.",
+            field: field, extra: "Open Garmin Connect")
+        if saved == nil {
+            NSWorkspace.shared.open(URL(string: "https://connect.garmin.com/app/settings/personalApiToken")!)
+            return
+        }
+        guard saved == true else { return }
+        do {
+            try keyStore.save(field.stringValue)
+        } catch {
+            inform("That key wasn't saved. Check that it was pasted completely.")
+            return
+        }
+        key = keyStore.read()
+        Task {
+            await service.reset()
+            state = await service.current()
+            refresh(force: true)
+        }
+    }
+
+    @objc private func removeKey() {
+        keyStore.delete()
+        key = nil
+        let builder = Self.builder(prefs)
+        Task {
+            state = await service.refresh(key: nil, builder: builder)
+            render()
+        }
+    }
+
+    @objc private func toggleLogin() {
+        do {
+            if LoginItem.isEnabled { try LoginItem.disable() } else { try LoginItem.enable() }
+        } catch {
+            inform("Couldn't change the login item: \(error.localizedDescription)")
+        }
+    }
+
+    @objc private func quit() { NSApp.terminate(nil) }
+
+    private func savePreferences() {
+        prefs.save(Self.defaults)
+        render()
+    }
+
+    /// Returns true for OK, false for Cancel and nil for the optional extra button.
+    @discardableResult
+    private func ask(_ title: String, _ message: String, field: NSTextField, extra: String? = nil) -> Bool? {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        if let extra { alert.addButton(withTitle: extra) }
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return true
+        case .alertThirdButtonReturn: return nil
+        default: return false
+        }
+    }
+
+    private func inform(_ message: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Garmin Stats"
+        alert.informativeText = message
+        alert.runModal()
+    }
+}
+
+func symbol(_ name: String, size: CGFloat) -> NSImage? {
+    let config = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
+    return NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+}
+
+extension NSFont {
+    func withWeight(_ weight: NSFont.Weight) -> NSFont {
+        NSFont.systemFont(ofSize: pointSize, weight: weight)
+    }
+}
+
+/// Draws icons and values into one template image, so the menu bar tints it correctly
+/// in light, dark and highlighted states.
+enum StatusImage {
+    static func make(_ segments: [(String?, String)]) -> NSImage {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
+        let height: CGFloat = 18, iconGap: CGFloat = 3, segmentGap: CGFloat = 9
+        var parts: [(NSImage?, NSAttributedString)] = segments.map { name, text in
+            (name.flatMap { symbol($0, size: 12) }, NSAttributedString(string: text, attributes: attributes))
+        }
+        if parts.isEmpty { parts = [(symbol("heart.text.square", size: 12), NSAttributedString())] }
+        let width = parts.enumerated().reduce(CGFloat(0)) { total, entry in
+            let (index, (icon, text)) = entry
+            var w = total + (index > 0 ? segmentGap : 0)
+            if let icon { w += icon.size.width + (text.length > 0 ? iconGap : 0) }
+            return w + ceil(text.size().width)
+        }
+        let image = NSImage(size: NSSize(width: max(width, 1), height: height), flipped: false) { _ in
+            var x: CGFloat = 0
+            for (index, (icon, text)) in parts.enumerated() {
+                if index > 0 { x += segmentGap }
+                if let icon {
+                    let y = (height - icon.size.height) / 2
+                    icon.draw(in: NSRect(x: x, y: y, width: icon.size.width, height: icon.size.height))
+                    x += icon.size.width + (text.length > 0 ? iconGap : 0)
+                }
+                let size = text.size()
+                text.draw(at: NSPoint(x: x, y: (height - size.height) / 2))
+                x += ceil(size.width)
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+}
+
+/// Per-user LaunchAgent that opens the app at login. Removing it only affects future logins.
+enum LoginItem {
+    static var plist: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/\(AppController.bundleID).plist")
+    }
+
+    static var isEnabled: Bool { FileManager.default.fileExists(atPath: plist.path) }
+
+    static func enable() throws {
+        guard let executable = Bundle.main.executableURL?.path else { return }
+        let job: [String: Any] = [
+            "Label": AppController.bundleID,
+            "ProgramArguments": [executable],
+            "RunAtLoad": true,
+            "KeepAlive": ["SuccessfulExit": false],
+            "ProcessType": "Interactive",
+        ]
+        let data = try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0)
+        try FileManager.default.createDirectory(at: plist.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try data.write(to: plist, options: .atomic)
+    }
+
+    static func disable() throws {
+        try FileManager.default.removeItem(at: plist)
+    }
+}

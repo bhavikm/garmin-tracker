@@ -15,6 +15,8 @@ garmin_tokens.json
 .DS_Store
 .playwright-mcp/
 node_modules/
+menubar/.build/
+menubar/.swiftpm/
 .wrangler/
 cloud_dashboard/wrangler.local.json
 cloud_dashboard/.dev.vars*

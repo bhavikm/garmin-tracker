@@ -26,6 +26,18 @@ To assemble a source-only copy for another owner, run `python3 package_personal.
 
 Use `personal_sync.py push` or `pull` to sync an existing local and cloud archive once or on a daily timer. [Archive sync commands](docs/PERSONAL_API.md#sync-local-and-cloud-archives)
 
+## Mac menu bar stats
+
+An optional macOS menu bar app shows today's steps, recent heart-rate average, Body
+Battery and sleep score next to the clock. It reads the Personal API live with a key
+from your keychain. Choose the stats in its menu. Install it separately:
+
+```sh
+menubar/install.sh
+```
+
+[Menu bar setup and options](docs/MENU_BAR.md)
+
 ## Current deployment
 
 Collection and the private dashboard run on Cloudflare using the Personal API.
@@ -54,6 +66,7 @@ uv run pytest -q
 uv run ruff check *.py migration tests
 npm --prefix cloud_dashboard test
 npm --prefix cloud_dashboard run test:runtime
+menubar/test.sh   # macOS only, optional menu bar app
 ```
 
 Tests use synthetic records. Local checks, GitHub publication, cloud deployment and
@@ -67,6 +80,7 @@ successful scheduled collection are separate verification steps.
 | [Repository architecture](docs/ARCHITECTURE.md) | Current components, data flow, storage and legacy compatibility. |
 | [Development guide](docs/DEVELOPMENT.md) | Command effects, tests, change locations and dependencies. |
 | [Cloud dashboard](docs/CLOUD_DASHBOARD.md) | Current hosted collector, private dashboard and deployment commands. |
+| [Mac menu bar stats](docs/MENU_BAR.md) | Optional live menu bar app: install, key storage, stat choices and checks. |
 | [Legacy archive tools](docs/LEGACY_ARCHIVE.md) | Frozen checkpoint recovery, historical imports and archive conversion. |
 | [Historical archive viewer](docs/HISTORICAL_DASHBOARD.md) | Optional local viewer for historical recovery comparisons. |
 | [Analysis guide](ANALYSIS_GUIDE.md) | Report workflow, freshness, metric interpretation and evidence rules. |

@@ -1,0 +1,161 @@
+# Mac menu bar stats
+
+Garmin Stats is an optional native macOS menu bar app. It shows a few of today's
+numbers next to the clock and the full set in its menu:
+
+```text
+🚶 8,412   ♥ 70   ⚡ 62   🛏 82
+```
+
+By default it shows **steps today**, **recent heart-rate average**, **Body Battery** and
+**last night's sleep score**. Sleep score pairs with Body Battery as a morning
+readiness check, so it is the fourth default. Click any stat in the menu to show or
+hide it in the menu bar. You can also show resting heart rate, today's average stress,
+intensity minutes, active calories, floors climbed and distance.
+
+It is installed separately from the archive and dashboard, and works with or without them.
+
+## How it gets data
+
+The cloud collector stores today's summary only once, shortly after midnight, so the
+archive cannot show live step counts. The menu bar app calls the official
+[Garmin Connect Personal API](https://developer.garmin.com/gc-developer-program/personal/personal-api)
+directly. It uses the same read-only endpoints as `cloud_dashboard/personal/garmin.js`:
+
+| Request | Frequency |
+| --- | --- |
+| Daily summary and heart rate for today | Every refresh (default 10 minutes; choose 5–60). |
+| Last night's sleep | At most hourly, or every 15 minutes until a score exists. |
+| Yesterday's summary and heart rate | Hourly, only until today has a Body Battery value and heart-rate samples. |
+
+It refreshes again after the Mac wakes and when the date changes. A `429` pauses
+requests for Garmin's `Retry-After` period (at least one minute, 15 minutes if unspecified).
+A rejected key pauses automatic retries for an hour. **Refresh now** retries at once.
+The app writes nothing to the archive, Cloudflare, D1 or R2.
+
+Garmin only has readings up to the watch's last upload through Garmin Connect
+Mobile. The menu shows **Newest watch reading** so an old upload isn't mistaken for
+a current value.
+
+### What each value means
+
+| Stat | Source |
+| --- | --- |
+| Steps | `totalSteps` and `dailyStepGoal` for today. |
+| Heart rate | Mean of valid samples in the 15/30/60/120 minutes ending at the newest sample (not at the current time). |
+| Body Battery | `bodyBatteryMostRecentValue`, plus today's high/low in the menu. |
+| Sleep score | Overall score for the night ending today, with duration. |
+| Resting HR | Garmin's resting heart rate and its 7-day average. |
+| Stress | Today's average and maximum so far. |
+| Intensity minutes | Moderate + 2 × vigorous today (Garmin's weighting). |
+
+Missing values show as `—`, never `0`. A genuine zero, such as no steps yet, is shown
+as `0`. Negative markers, booleans and invalid zero heart rates count as missing,
+the same as the [report rules](../ANALYSIS_GUIDE.md#metrics-and-interpretation).
+Between midnight and the first watch upload, Body Battery and heart rate show
+yesterday's last reading, labelled "yesterday" in the menu. Daily totals never fall
+back to yesterday. If a refresh fails, the last good values stay with a ⚠︎ marker.
+After the date changes, failed refreshes show dashes rather than yesterday's totals.
+
+These are wearable estimates for personal awareness, not medical measurements.
+
+## Install
+
+Requirements: macOS 13 or later and Swift. Full Xcode works; so do the Command Line
+Tools (`xcode-select --install`). No admin password or Apple developer account is needed.
+
+From the repository or extracted source ZIP:
+
+```sh
+menubar/install.sh
+```
+
+The installer:
+
+1. builds a release binary with `swift build`;
+2. wraps it in `Garmin Stats.app` with a local ad-hoc signature, in `/Applications`
+   when you can write there, otherwise `~/Applications`;
+3. adds a per-user LaunchAgent (`~/Library/LaunchAgents/org.garmin-tracker.menubar.plist`)
+   so the app opens at login, and starts it now.
+
+Use `menubar/install.sh --no-login` to skip the login item. You can toggle it later from
+the menu (**Open at login**). Rerun the installer to update; it replaces the app in place.
+
+On first launch the app asks for a Personal API key. Create one in
+[Garmin Connect → Personal API](https://connect.garmin.com/app/settings/personalApiToken),
+or use **Open Garmin Connect** in the dialog. Garmin shows a key only once.
+You can paste the key your collector already uses. If you create a new key and delete the
+old one, update the collector as well with `python3 setup_personal.py cloud --rotate-key`
+or `local --rotate-key`.
+
+The key is stored in your login keychain (service `org.garmin-tracker.menubar`) through
+Apple's `/usr/bin/security` tool, so rebuilding the app does not trigger keychain prompts.
+It is passed on standard input, never as a command-line argument. It is sent only to
+`personal.connectapi.garmin.com`, and redirects are refused. From Terminal you can
+also run `GarminStats --set-key`, which prompts with hidden input.
+
+## Customise
+
+Everything is in the menu:
+
+| Menu item | Effect |
+| --- | --- |
+| Click a stat | Show or hide it in the menu bar; the menu always lists all stats. |
+| Heart rate average | Window for the average: 15, 30, 60 or 120 minutes. |
+| Refresh every | 5, 10, 15, 30 or 60 minutes. |
+| Show icons | SF Symbols, or short text labels (`Steps 8,412  HR 70 …`). |
+| Set dashboard address… | Adds **Open dashboard** (⌘D) for your private dashboard (`https://`, or `http://127.0.0.1` for local). |
+| Replace / Remove Garmin API key | Manage the saved key. |
+
+Preferences are stored with `defaults` in the `org.garmin-tracker.menubar` domain.
+
+## Check and troubleshoot
+
+```sh
+"/Applications/Garmin Stats.app/Contents/MacOS/GarminStats" --print
+"/Applications/Garmin Stats.app/Contents/MacOS/GarminStats" --print --day 2026-11-26
+```
+
+`--print` fetches once with the saved key and prints the menu bar text and every
+stat. These are your health values, so avoid pasting the output into shared places.
+`--day` shows a past date as it looked at the end of that day. Use `~/Applications/…` if
+the installer chose that location.
+
+| Symptom | Check |
+| --- | --- |
+| `Set key` in the menu bar | No key saved; open the menu and choose **Add Garmin API key…**. |
+| `!` or ⚠︎ | The menu's second line has the error and retry time. |
+| Values look old | **Newest watch reading** in the menu; sync the watch with Garmin Connect Mobile. |
+| Item missing on a notched MacBook | A crowded menu bar hides items behind the notch; show fewer stats or turn icons off. |
+| Not starting at login | `launchctl print gui/$(id -u)/org.garmin-tracker.menubar` |
+
+## Uninstall
+
+```sh
+menubar/uninstall.sh            # app and login item
+menubar/uninstall.sh --forget   # also the saved key and preferences
+```
+
+## Development
+
+```sh
+menubar/test.sh                       # unit tests (synthetic data; one keychain round trip
+                                      # under a throwaway service name)
+swift build --package-path menubar
+GARMIN_STATS_FIXTURE_DIR=/path/to/fixtures \
+  menubar/.build/debug/GarminStats --render-preview /tmp/bar.png
+```
+
+`test.sh` adds the swift-testing framework path when only the Command Line Tools
+are installed. `GARMIN_STATS_FIXTURE_DIR` makes the app or `--print` read `daily.json`,
+`heart_rate.json` and `sleep.json` from a folder instead of the network or keychain.
+Keep fixtures synthetic. `--render-preview` draws the status item on light and dark
+backgrounds for icon, text, error and no-key states.
+
+| Code | Responsibility |
+| --- | --- |
+| `GarminStatsCore/GarminClient.swift` | Token exchange, renewal on 401, error mapping, no-redirect transport, fixtures. |
+| `GarminStatsCore/Stats.swift` | Stat catalogue, value validation, formatting and the heart-rate window. |
+| `GarminStatsCore/StatsService.swift` | Refresh budget, sleep/yesterday caching, back-off and stale-day handling. |
+| `GarminStatsCore/Preferences.swift`, `KeyStore.swift` | Saved choices and keychain access. |
+| `GarminStats/AppController.swift` | Status item, menu, prompts and login item. |

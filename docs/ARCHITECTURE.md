@@ -24,6 +24,7 @@ flowchart TD
     Local --> Report[Python report cache and evidence]
     Garmin --> LocalCollector[Local Node collector]
     LocalCollector --> Local
+    Garmin --> MenuBar[Mac menu bar app, live and read-only]
 ```
 
 The hosted cron dispatches an internal RPC to `GarminCollector`. D1 and R2 remain
@@ -50,6 +51,7 @@ Cloud collection runs independently of local report/transfer schedules.
 | `archive_io.py` | Private file writes and deterministic serialization shared by Python tools. |
 | `dashboard_static/` | Shared HTML/CSS/JavaScript UI, SVG charts, summary calculations and insights. |
 | `cloud_dashboard/http.js` | Shared Access authentication, security headers and frontend asset allowlist. |
+| `menubar/` | Optional native macOS menu bar app; reads today's values live from the Personal API, separate from the archive. See [Mac menu bar stats](MENU_BAR.md). |
 
 Node.js 24+ runs the local Personal API collector/server and Cloudflare development
 tools. Python 3.12 with `uv` runs the archive, installer and reporting tools. The

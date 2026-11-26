@@ -1,0 +1,61 @@
+import AppKit
+import GarminStatsCore
+
+let arguments = CommandLine.arguments
+
+if arguments.contains("--help") {
+    print("""
+    Garmin Stats menu bar app.
+      (no arguments)  Run in the menu bar.
+      --print         Fetch once with the saved key and print the menu bar text and details.
+      --set-key       Read a Personal API key from stdin and save it in the login keychain.
+      --delete-key    Remove the saved key.
+    """)
+    exit(0)
+}
+
+if arguments.contains("--set-key") {
+    if isatty(STDIN_FILENO) != 0 {
+        // getpass keeps the key off the screen and out of shell history.
+        guard let raw = getpass("Garmin Personal API key (hidden): ") else { exit(1) }
+        do { try KeyStore().save(String(cString: raw)) } catch {
+            fputs("Key not saved: it looks invalid or the keychain refused it.\n", stderr)
+            exit(1)
+        }
+    } else {
+        let input = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+        do { try KeyStore().save(input) } catch {
+            fputs("Key not saved: it looks invalid or the keychain refused it.\n", stderr)
+            exit(1)
+        }
+    }
+    print("Saved in the login keychain.")
+    exit(0)
+}
+
+if arguments.contains("--delete-key") {
+    KeyStore().delete()
+    print("Removed.")
+    exit(0)
+}
+
+if let index = arguments.firstIndex(of: "--render-preview"), index + 1 < arguments.count {
+    let path = arguments[index + 1]
+    Task { exit(await PreviewCommand.run(path: path)) }
+    dispatchMain()
+}
+
+if arguments.contains("--print") {
+    Task {
+        exit(await PrintCommand.run())
+    }
+    dispatchMain()
+}
+
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let controller = AppController()
+    app.delegate = controller
+    app.setActivationPolicy(.accessory)
+    app.run()
+}

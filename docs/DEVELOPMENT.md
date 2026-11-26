@@ -35,6 +35,7 @@ and serves on loopback. See [the legacy dashboard guide](HISTORICAL_DASHBOARD.md
 | `personal_sync.py pull` | Merges verified cloud data into the local portable archive. | Reads the selected D1/R2 installation. |
 | `personal_sync.py push` | Reads the local portable archive. | Merges missing objects/revisions into the selected cloud archive. |
 | `personal_transfer.py` | Builds/verifies a backup or restore. | Cloud endpoints read/write the selected installation when supplied. |
+| `menubar/install.sh` | Builds and installs `Garmin Stats.app` with a per-user login item. | The app reads Garmin through the Personal API with a keychain key. |
 | `python -m migration.convert` | Creates a new portable archive from a complete verified legacy bundle. | None. |
 | `local_analysis.py refresh`, `daily`, `weekly` with Personal API flags | Refreshes the mirror/cache; reports write bounded JSON evidence. | Reads D1/R2 with scoped credentials. |
 | `local_analysis.py` without cloud flags | Checks the local Personal API archive at `data/personal`. | None. |
@@ -60,6 +61,8 @@ npm --prefix cloud_dashboard test
 npm --prefix cloud_dashboard run test:runtime
 # Build the current hosted entrypoint without deploying it:
 npm --prefix cloud_dashboard run check
+# macOS menu bar app (Swift; Command Line Tools are enough):
+menubar/test.sh
 ```
 
 The runtime smoke uses synthetic workerd, D1 and R2. Python tests include local HTTP
@@ -76,6 +79,7 @@ limited to `tests/`, excluding private dependency caches under `data/`.
 | `tests/test_bulk_import.py` | Export units, partial coverage, ZIP validation, inferred HRV dates, precedence and explicit publication. |
 | `tests/test_migration_analysis.py` | Historical read-only refresh, recovery, report windows, baselines and freshness. |
 | `tests/test_dashboard_*.py` | Legacy projection, metrics, HTTP restrictions, bounded FIT detail and local preparation. |
+| `menubar/Tests/` | Menu bar parsing, missing vs zero, heart-rate window, yesterday fallback, token renewal, 429 back-off, preferences and keychain. |
 | `tests/*.test.cjs`, `cloud_dashboard/tests/worker.test.js` | Browser calculations, missing/partial/zero values, cloud snapshot freshness and Access authentication. |
 
 For UI changes, check desktop and narrow layouts, controls, detail views, activities,

@@ -1,0 +1,71 @@
+import Foundation
+
+public struct Preferences: Equatable, Sendable {
+    public static let heartRateWindows = [15, 30, 60, 120]
+    public static let refreshIntervals = [5, 10, 15, 30, 60]
+    static let storageKey = "preferences"
+
+    /// Stats shown in the menu bar, always in `StatKind.allCases` order.
+    public private(set) var barStats: [StatKind] = StatKind.defaults
+    public var heartRateWindowMinutes = 30
+    public var refreshMinutes = 10
+    public var showIcons = true
+    /// Optional private dashboard address opened from the menu.
+    public var dashboardURL: URL?
+
+    public init() {}
+
+    public func shows(_ kind: StatKind) -> Bool { barStats.contains(kind) }
+
+    public mutating func setShown(_ kind: StatKind, _ shown: Bool) {
+        var selected = Set(barStats)
+        if shown { selected.insert(kind) } else { selected.remove(kind) }
+        barStats = StatKind.allCases.filter(selected.contains)
+    }
+
+    public static func load(_ defaults: UserDefaults) -> Preferences {
+        guard let data = defaults.data(forKey: storageKey),
+              let stored = try? JSONDecoder().decode(Stored.self, from: data)
+        else { return Preferences() }
+        var prefs = Preferences()
+        if let stats = stored.barStats {
+            // Ignore names from newer or older versions instead of discarding the selection.
+            let known = Set(stats.compactMap(StatKind.init(rawValue:)))
+            prefs.barStats = StatKind.allCases.filter(known.contains)
+        }
+        if let value = stored.heartRateWindowMinutes, heartRateWindows.contains(value) {
+            prefs.heartRateWindowMinutes = value
+        }
+        if let value = stored.refreshMinutes, refreshIntervals.contains(value) {
+            prefs.refreshMinutes = value
+        }
+        prefs.showIcons = stored.showIcons ?? true
+        prefs.dashboardURL = stored.dashboardURL.flatMap(validDashboardURL)
+        return prefs
+    }
+
+    public func save(_ defaults: UserDefaults) {
+        let stored = Stored(barStats: barStats.map(\.rawValue),
+                            heartRateWindowMinutes: heartRateWindowMinutes,
+                            refreshMinutes: refreshMinutes, showIcons: showIcons,
+                            dashboardURL: dashboardURL?.absoluteString)
+        if let data = try? JSONEncoder().encode(stored) { defaults.set(data, forKey: Self.storageKey) }
+    }
+
+    /// Only https addresses (or loopback http for a local dashboard) are opened.
+    public static func validDashboardURL(_ text: String) -> URL? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), let host = url.host, !host.isEmpty else { return nil }
+        if url.scheme == "https" { return url }
+        if url.scheme == "http", ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host) { return url }
+        return nil
+    }
+
+    private struct Stored: Codable {
+        var barStats: [String]?
+        var heartRateWindowMinutes: Int?
+        var refreshMinutes: Int?
+        var showIcons: Bool?
+        var dashboardURL: String?
+    }
+}

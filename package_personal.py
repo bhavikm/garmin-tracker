@@ -40,6 +40,23 @@ FILES = [
     "cloud_dashboard/personal/migrations/0001_archive.sql",
     "cloud_dashboard/tests/personal.test.js",
     "cloud_dashboard/tests/personal-runtime.mjs",
+    "menubar/Package.swift",
+    "menubar/install.sh",
+    "menubar/uninstall.sh",
+    "menubar/test.sh",
+    "menubar/Sources/GarminStatsCore/GarminClient.swift",
+    "menubar/Sources/GarminStatsCore/KeyStore.swift",
+    "menubar/Sources/GarminStatsCore/Preferences.swift",
+    "menubar/Sources/GarminStatsCore/Stats.swift",
+    "menubar/Sources/GarminStatsCore/StatsService.swift",
+    "menubar/Sources/GarminStats/AppController.swift",
+    "menubar/Sources/GarminStats/PreviewCommand.swift",
+    "menubar/Sources/GarminStats/PrintCommand.swift",
+    "menubar/Sources/GarminStats/main.swift",
+    "menubar/Tests/GarminStatsCoreTests/ClientTests.swift",
+    "menubar/Tests/GarminStatsCoreTests/PreferencesTests.swift",
+    "menubar/Tests/GarminStatsCoreTests/StatsTests.swift",
+    "docs/MENU_BAR.md",
     "tests/test_personal_archive.py",
     "tests/test_personal_legacy.py",
 ]
@@ -60,7 +77,7 @@ def build(path):
         out.writestr("cloud_dashboard/package.json", json.dumps(package, indent=2) + "\n")
         out.writestr(
             ".gitignore",
-            "data/\n.env*\n*.sqlite*\n*.db\n*.fit\n*.zip\nnode_modules/\n.wrangler/\n.dev.vars*\nwrangler.*.local.json\n__pycache__/\n.pytest_cache/\n",
+            "data/\n.env*\n*.sqlite*\n*.db\n*.fit\n*.zip\nnode_modules/\n.build/\n.wrangler/\n.dev.vars*\nwrangler.*.local.json\n__pycache__/\n.pytest_cache/\n",
         )
         out.write(ROOT / "docs/PERSONAL_API.md", "README.md")
     print(path)
