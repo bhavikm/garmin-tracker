@@ -14,12 +14,20 @@ enum PreviewCommand {
         textOnly.showIcons = false
         var failed = state
         failed.error = .network
-        return await MainActor.run { [textOnly, failed] in
+        let now = Date()
+        var live = LiveHeartRateSession(start: now, minutes: 15)
+        live.receive(HeartRateSample(bpm: 74, contact: true), at: now)
+        var searching = LiveHeartRateSession(start: now, minutes: 15)
+        searching.found(name: nil, at: now)
+        return await MainActor.run { [textOnly, failed, live, searching] in
             let variants = [
                 AppController.segments(prefs: prefs, state: state, hasKey: key != nil),
                 AppController.segments(prefs: textOnly, state: state, hasKey: key != nil),
                 AppController.segments(prefs: prefs, state: failed, hasKey: key != nil),
                 AppController.segments(prefs: prefs, state: ServiceState(), hasKey: false),
+                AppController.segments(prefs: prefs, state: state, hasKey: key != nil, live: live, now: now),
+                AppController.segments(prefs: textOnly, state: state, hasKey: key != nil, live: live, now: now),
+                AppController.segments(prefs: prefs, state: ServiceState(), hasKey: false, live: searching, now: now),
             ].map(StatusImage.make)
             let rowHeight: CGFloat = 24, pad: CGFloat = 10
             let width = (variants.map(\.size.width).max() ?? 100) + 2 * pad

@@ -79,7 +79,7 @@ limited to `tests/`, excluding private dependency caches under `data/`.
 | `tests/test_bulk_import.py` | Export units, partial coverage, ZIP validation, inferred HRV dates, precedence and explicit publication. |
 | `tests/test_migration_analysis.py` | Historical read-only refresh, recovery, report windows, baselines and freshness. |
 | `tests/test_dashboard_*.py` | Legacy projection, metrics, HTTP restrictions, bounded FIT detail and local preparation. |
-| `menubar/Tests/` | Menu bar parsing, missing vs zero, heart-rate window, yesterday fallback, token renewal, 429 back-off, preferences and keychain. |
+| `menubar/Tests/` | Menu bar parsing, missing vs zero, heart-rate window, yesterday fallback, token renewal, 429 back-off, preferences, keychain, Bluetooth heart-rate parsing and live-session timing. |
 | `tests/*.test.cjs`, `cloud_dashboard/tests/worker.test.js` | Browser calculations, missing/partial/zero values, cloud snapshot freshness and Access authentication. |
 
 For UI changes, check desktop and narrow layouts, controls, detail views, activities,

@@ -25,6 +25,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var refreshing = false
     /// A refresh requested while one was running (e.g. a new key); runs when it finishes.
     private var pendingRefresh: Bool?
+    /// Timed live heart-rate session from a broadcasting watch (kept after it ends for status).
+    private var live: LiveHeartRateSession?
+    private let liveMonitor = LiveHeartRateMonitor()
+    private var liveTicker: Timer?
+    private weak var liveStatusItem: NSMenuItem?
+    /// Live heart rate needs the Bluetooth usage description in the app bundle's Info.plist.
+    private var liveAvailable: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "NSBluetoothAlwaysUsageDescription") != nil
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let id = Bundle.main.bundleIdentifier,
@@ -51,8 +60,70 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.refresh()
             }
         }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stopLive(.stopped) }
+        }
+        liveMonitor.onEvent = { [weak self] event in
+            // CoreBluetooth delivers on the main queue.
+            MainActor.assumeIsolated { self?.handleLive(event) }
+        }
         refresh()
         if key == nil { promptForKey() }
+    }
+
+    // MARK: Live heart rate
+
+    private func startLive(minutes: Int) {
+        liveMonitor.stop()
+        live = LiveHeartRateSession(start: Date(), minutes: minutes)
+        liveMonitor.start()
+        liveTicker?.invalidate()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tickLive() }
+        }
+        // Common modes keep the value updating while the menu is open.
+        RunLoop.main.add(timer, forMode: .common)
+        liveTicker = timer
+        render()
+    }
+
+    private func stopLive(_ reason: LiveHeartRateSession.EndReason) {
+        guard live?.isActive == true else { return }
+        live?.end(reason, at: Date())
+        finishLiveIfEnded()
+    }
+
+    private func handleLive(_ event: LiveHeartRateMonitor.Event) {
+        guard live?.isActive == true else { return }
+        let now = Date()
+        switch event {
+        case .found(let name): live?.found(name: name, at: now)
+        case .sample(let sample): live?.receive(sample, at: now)
+        case .disconnected: live?.lostConnection(at: now)
+        case .unavailable(let reason): live?.end(reason, at: now)
+        }
+        finishLiveIfEnded()
+    }
+
+    private func tickLive() {
+        live?.tick(now: Date())
+        finishLiveIfEnded()
+    }
+
+    private func finishLiveIfEnded() {
+        if let live, !live.isActive {
+            liveMonitor.stop()
+            liveTicker?.invalidate()
+            liveTicker = nil
+        }
+        liveStatusItem?.title = liveStatus() ?? ""
+        render()
+    }
+
+    private func liveStatus() -> String? {
+        live?.statusText(now: Date(), clock: { [unowned self] in time($0) })
     }
 
     // MARK: Refresh
@@ -92,15 +163,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func render() {
         guard let button = statusItem.button else { return }
-        let segments = Self.segments(prefs: prefs, state: state, hasKey: key != nil)
+        let segments = Self.segments(prefs: prefs, state: state, hasKey: key != nil,
+                                     live: live, now: Date())
         button.image = StatusImage.make(segments)
         let summary = segments.map(\.1).joined(separator: ", ")
         button.setAccessibilityLabel("Garmin stats: " + summary)
         button.toolTip = tooltip()
     }
 
-    nonisolated static func segments(prefs: Preferences, state: ServiceState,
-                                     hasKey: Bool) -> [(String?, String)] {
+    nonisolated static let liveSymbol = "waveform.path.ecg"
+
+    nonisolated static func segments(prefs: Preferences, state: ServiceState, hasKey: Bool,
+                                     live: LiveHeartRateSession? = nil,
+                                     now: Date = Date()) -> [(String?, String)] {
         var segments: [(String?, String)]
         if !hasKey {
             segments = [("heart.text.square", "Set key")]
@@ -115,6 +190,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // Keep showing the last good values, flagged, when the latest refresh failed.
         if state.error != nil && state.snapshot != nil { segments.append(("exclamationmark.triangle", "")) }
+        // During a live session the live reading replaces the synced heart-rate average (or
+        // leads the bar when that stat is hidden). It needs no API key.
+        if let live, live.isActive {
+            let text = live.barText(now: now)
+            let segment: (String?, String) = prefs.showIcons ? (liveSymbol, text) : (nil, "Live \(text)")
+            if hasKey, state.snapshot != nil, !prefs.barStats.isEmpty,
+               let index = prefs.barStats.firstIndex(of: .heartRate) {
+                segments[index] = segment
+            } else if hasKey, state.snapshot != nil, !prefs.barStats.isEmpty {
+                segments.insert(segment, at: 0)
+            } else {
+                segments = [segment]
+            }
+        }
         return segments
     }
 
@@ -134,6 +223,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(label(statusLine()))
         if let latest = state.snapshot?.latestHeartRateSample {
             menu.addItem(label("Newest watch reading \(time(latest))"))
+        }
+        if let status = liveStatus() {
+            let item = label(status)
+            liveStatusItem = item
+            menu.addItem(item)
         }
         menu.addItem(.separator())
 
@@ -160,6 +254,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(icons)
         menu.addItem(.separator())
 
+        if liveAvailable { menu.addItem(liveMenu()) }
         let refresh = action("Refresh now", #selector(refreshNow), key: "r")
         refresh.isEnabled = key != nil && !refreshing
         menu.addItem(refresh)
@@ -178,6 +273,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(action("Quit Garmin Stats", #selector(quit), key: "q"))
+    }
+
+    private func liveMenu() -> NSMenuItem {
+        if live?.isActive == true {
+            let stop = action("Stop live heart rate", #selector(stopLiveAction), key: "l")
+            stop.image = symbol(Self.liveSymbol, size: 13)
+            return stop
+        }
+        let item = NSMenuItem(title: "Live heart rate", action: nil, keyEquivalent: "")
+        item.image = symbol(Self.liveSymbol, size: 13)
+        let submenu = NSMenu()
+        submenu.addItem(label("First turn on Broadcast Heart Rate on the watch"))
+        for minutes in LiveHeartRateSession.durations {
+            let choice = action("For \(minutes) minutes", #selector(startLiveAction(_:)))
+            choice.tag = minutes
+            submenu.addItem(choice)
+        }
+        item.submenu = submenu
+        return item
     }
 
     private func statusLine() -> String {
@@ -270,6 +384,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func refreshNow() { refresh(force: true) }
+
+    @objc private func startLiveAction(_ sender: NSMenuItem) { startLive(minutes: sender.tag) }
+
+    @objc private func stopLiveAction() { stopLive(.stopped) }
 
     @objc private func openDashboard() {
         if let url = prefs.dashboardURL { NSWorkspace.shared.open(url) }

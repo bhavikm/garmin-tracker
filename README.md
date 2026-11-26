@@ -30,7 +30,8 @@ Use `personal_sync.py push` or `pull` to sync an existing local and cloud archiv
 
 An optional macOS menu bar app shows today's steps, recent heart-rate average, Body
 Battery and sleep score next to the clock. It reads the Personal API live with a key
-from your keychain. Choose the stats in its menu. Install it separately:
+from your keychain. Choose the stats in its menu, or start a timed live heart-rate session
+from your watch's Bluetooth broadcast. Install it separately:
 
 ```sh
 menubar/install.sh

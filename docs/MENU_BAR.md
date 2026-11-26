@@ -14,6 +14,8 @@ hide it in the menu bar. You can also show resting heart rate, today's average s
 intensity minutes, active calories, floors climbed and distance.
 
 It is installed separately from the archive and dashboard, and works with or without them.
+For second-by-second heart rate, start a timed [live session](#live-heart-rate) from the watch's
+Bluetooth broadcast.
 
 ## How it gets data
 
@@ -58,6 +60,42 @@ back to yesterday. If a refresh fails, the last good values stay with a ⚠︎ m
 After the date changes, failed refreshes show dashes rather than yesterday's totals.
 
 These are wearable estimates for personal awareness, not medical measurements.
+
+## Live heart rate
+
+Synced values are only as recent as the watch's last upload. For a live reading, most
+recent Garmin watches can broadcast heart rate over Bluetooth using the standard Heart Rate
+profile, the same signal a gym machine or bike computer receives. The app can listen
+for a limited time:
+
+1. On the watch, turn on **Broadcast Heart Rate**. On a fēnix 6: heart rate widget → hold
+   MENU → *Heart Rate Options* → *Broadcast Heart Rate* → *Start*. Other models have it in the
+   controls menu or under *Settings → Sensors* (or *Health & Wellness*) → *Wrist Heart Rate*.
+   Some older watches broadcast only over ANT+, which a Mac cannot receive.
+2. In the menu, choose **Live heart rate → For 15 / 30 / 60 / 120 minutes**. The first time,
+   macOS asks to allow Bluetooth for Garmin Stats.
+
+While the session runs, the menu bar shows live bpm (about once a second) with an ECG
+icon (`Live 74` in text mode), in place of the synced heart-rate average. If that stat is
+hidden, the live reading goes first. It does not need the Personal API key. The menu shows the
+source device and when the session ends. **Stop live heart rate** (⌘L) ends it early.
+Turn off broadcasting on the watch afterwards; it uses noticeably more watch battery.
+
+| Situation | Behaviour |
+| --- | --- |
+| No broadcasting sensor within 60 seconds | Session ends: "No broadcasting watch found". |
+| Watch not worn / no skin contact | Connected, shows `—` ("is the watch worn?"). |
+| Nothing received for 15 seconds | `—`, keeps trying to reconnect; ends after 2 minutes without signal. |
+| Mac goes to sleep | Session stops. |
+| Bluetooth off or not allowed | Session ends with the reason in the menu. |
+
+The app connects to the first nearby device advertising the Heart Rate service, so a
+broadcasting chest strap works too. Turn off other broadcasting sensors if it picks the
+wrong one. Only heart rate is available this way; steps, Body Battery and stress
+are not part of the Bluetooth broadcast and stay on the synced values. Live readings are
+shown, not stored. To watch connection steps while reproducing a problem, run
+`log stream --info --predicate 'subsystem == "org.garmin-tracker.menubar"'`; readings are never logged. Rebuilding the ad-hoc signed app can make macOS
+ask for Bluetooth permission again.
 
 ## Install
 
@@ -150,7 +188,7 @@ GARMIN_STATS_FIXTURE_DIR=/path/to/fixtures \
 are installed. `GARMIN_STATS_FIXTURE_DIR` makes the app or `--print` read `daily.json`,
 `heart_rate.json` and `sleep.json` from a folder instead of the network or keychain.
 Keep fixtures synthetic. `--render-preview` draws the status item on light and dark
-backgrounds for icon, text, error and no-key states.
+backgrounds for icon, text, error, no-key and live-session states.
 
 | Code | Responsibility |
 | --- | --- |
@@ -158,4 +196,6 @@ backgrounds for icon, text, error and no-key states.
 | `GarminStatsCore/Stats.swift` | Stat catalogue, value validation, formatting and the heart-rate window. |
 | `GarminStatsCore/StatsService.swift` | Refresh budget, sleep/yesterday caching, back-off and stale-day handling. |
 | `GarminStatsCore/Preferences.swift`, `KeyStore.swift` | Saved choices and keychain access. |
-| `GarminStats/AppController.swift` | Status item, menu, prompts and login item. |
+| `GarminStatsCore/LiveHeartRate.swift` | Heart Rate Measurement parsing and the timed live-session state machine. |
+| `GarminStats/LiveHeartRateMonitor.swift` | CoreBluetooth scan, connect and notifications for the Heart Rate service. |
+| `GarminStats/AppController.swift` | Status item, menu, prompts, live session timer and login item. |

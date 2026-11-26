@@ -50,6 +50,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Garmin Stats connects to your watch's heart-rate broadcast to show live heart rate during a session you start.</string>
 </dict>
 </plist>
 PLIST
