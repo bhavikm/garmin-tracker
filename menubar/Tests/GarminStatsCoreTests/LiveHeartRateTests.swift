@@ -98,3 +98,38 @@ let t0 = Date(timeIntervalSince1970: 1_800_000_000)
     s.end(.bluetoothOff, at: t0.addingTimeInterval(5))
     #expect(s.endReason == .stopped) // first reason wins
 }
+
+@Test func sessionKeepsUsableReadingsOnly() {
+    var s = LiveHeartRateSession(start: t0, minutes: 15)
+    s.receive(HeartRateSample(bpm: 70, contact: true), at: t0.addingTimeInterval(1))
+    s.receive(HeartRateSample(bpm: 0, contact: false), at: t0.addingTimeInterval(2))
+    s.receive(HeartRateSample(bpm: 72, contact: nil), at: t0.addingTimeInterval(3))
+    #expect(s.points.map(\.bpm) == [70, 72])
+}
+
+@Test func summaryWeightsTimeAndCapsGaps() {
+    let points = [(0, 100), (1, 100), (2, 160), (3, 160), (63, 120), (64, 120)].map {
+        LivePoint(at: t0.addingTimeInterval(TimeInterval($0.0)), bpm: $0.1)
+    }
+    let s = LiveSummary(points, maxHeartRate: 200)!
+    #expect(s.minimum == 100 && s.maximum == 160)
+    // Spans: 100×1, 100×1, 160×1, 160×5 (60 s gap capped), 120×1 → 11 s.
+    #expect(s.measuredSeconds == 9)
+    #expect(s.average == (100 + 100 + 160 + 160 * 5 + 120) / 9 + 0) // 142.2 → 142
+    #expect(s.zoneSeconds == [0, 2, 1, 0, 6, 0]) // 100=Z1 (50%), 120=Z2, 160=Z4
+    #expect(s.headline == "avg 142 · min 100 · max 160 bpm")
+    #expect(LiveSummary([], maxHeartRate: 200) == nil)
+    #expect(LiveSummary(points)?.zoneSeconds == nil)
+    #expect(LiveSummary(points)?.zoneText == nil)
+}
+
+@Test func zonesFollowPercentOfMax() {
+    #expect(LiveSummary.zone(99, maxHeartRate: 200) == 0)
+    #expect(LiveSummary.zone(100, maxHeartRate: 200) == 1)
+    #expect(LiveSummary.zone(139, maxHeartRate: 200) == 2)
+    #expect(LiveSummary.zone(170, maxHeartRate: 200) == 4)
+    #expect(LiveSummary.zone(210, maxHeartRate: 200) == 5)
+    var points: [LivePoint] = []
+    for i in 0..<200 { points.append(LivePoint(at: t0.addingTimeInterval(Double(i)), bpm: i < 100 ? 125 : 165)) }
+    #expect(LiveSummary(points, maxHeartRate: 200)?.zoneText == "Z2 2m · Z4 2m")
+}

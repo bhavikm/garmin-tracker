@@ -21,6 +21,7 @@ func withScratchDefaults(_ body: (UserDefaults) -> Void) {
     #expect(prefs.heartRateWindowMinutes == 30)
     #expect(prefs.refreshMinutes == 10)
     #expect(prefs.showIcons)
+    #expect(!prefs.markUnusual)
     #expect(prefs.dashboardURL == nil)
 } }
 
@@ -31,6 +32,7 @@ func withScratchDefaults(_ body: (UserDefaults) -> Void) {
     prefs.setShown(.restingHeartRate, true)
     prefs.heartRateWindowMinutes = 60
     prefs.showIcons = false
+    prefs.markUnusual = true
     prefs.dashboardURL = URL(string: "https://example.workers.dev")
     prefs.save(defaults)
     let loaded = Preferences.load(defaults)

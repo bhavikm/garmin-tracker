@@ -87,6 +87,8 @@ public struct LiveHeartRateSession: Equatable, Sendable {
     public private(set) var latest: HeartRateSample?
     public private(set) var latestAt: Date?
     public private(set) var endedAt: Date?
+    /// Usable readings of this session, in memory only (never saved).
+    public private(set) var points: [LivePoint] = []
 
     public init(start: Date, minutes: Int) {
         startedAt = start
@@ -114,6 +116,7 @@ public struct LiveHeartRateSession: Equatable, Sendable {
         guard isActive else { return }
         latest = sample
         latestAt = now
+        if sample.isUsable { points.append(LivePoint(at: now, bpm: sample.bpm)) }
         // Data is flowing even if this reading is unusable (e.g. watch not worn).
         if phase != .streaming { move(.streaming, at: now) }
     }
@@ -183,5 +186,74 @@ public struct LiveHeartRateSession: Equatable, Sendable {
     private mutating func move(_ next: Phase, at now: Date) {
         phase = next
         phaseSince = now
+    }
+}
+
+public struct LivePoint: Equatable, Sendable {
+    public let at: Date
+    public let bpm: Int
+
+    public init(at: Date, bpm: Int) {
+        self.at = at
+        self.bpm = bpm
+    }
+}
+
+/// Totals for a live session. Time is credited between consecutive readings, capped so a
+/// dropout is not counted as time at the last value.
+public struct LiveSummary: Equatable, Sendable {
+    public static let maxGap: TimeInterval = 5
+    /// Garmin's default zones as % of maximum heart rate: Z1 50–60 … Z5 90–100+.
+    public static let zoneFloors = [0.5, 0.6, 0.7, 0.8, 0.9]
+
+    public let first: Date
+    public let last: Date
+    public let average: Int
+    public let minimum: Int
+    public let maximum: Int
+    public let measuredSeconds: TimeInterval
+    /// Seconds below zone 1 (index 0) and in zones 1–5 (indexes 1–5); nil without a max HR.
+    public let zoneSeconds: [TimeInterval]?
+
+    public init?(_ points: [LivePoint], maxHeartRate: Int? = nil) {
+        guard let firstPoint = points.first, let lastPoint = points.last else { return nil }
+        first = firstPoint.at
+        last = lastPoint.at
+        let values = points.map(\.bpm)
+        minimum = values.min()!
+        maximum = values.max()!
+        var weighted = 0.0, total = 0.0
+        var zones = [TimeInterval](repeating: 0, count: 6)
+        for (point, next) in zip(points, points.dropFirst()) {
+            let span = min(max(next.at.timeIntervalSince(point.at), 0), Self.maxGap)
+            weighted += Double(point.bpm) * span
+            total += span
+            if let maxHeartRate, maxHeartRate > 0 {
+                zones[Self.zone(point.bpm, maxHeartRate: maxHeartRate)] += span
+            }
+        }
+        average = total > 0 ? Int((weighted / total).rounded())
+            : Int((Double(values.reduce(0, +)) / Double(values.count)).rounded())
+        measuredSeconds = total
+        zoneSeconds = maxHeartRate.map { _ in zones }
+    }
+
+    /// 0 = below zone 1, otherwise the zone number 1–5.
+    public static func zone(_ bpm: Int, maxHeartRate: Int) -> Int {
+        let fraction = Double(bpm) / Double(maxHeartRate)
+        return zoneFloors.lastIndex(where: { fraction >= $0 }).map { $0 + 1 } ?? 0
+    }
+
+    public var headline: String { "avg \(average) · min \(minimum) · max \(maximum) bpm" }
+
+    /// "Z1 3m · Z2 8m · …", omitting empty zones; nil without a max heart rate.
+    public var zoneText: String? {
+        guard let zoneSeconds else { return nil }
+        let parts = zoneSeconds.enumerated().compactMap { index, seconds -> String? in
+            guard seconds >= 30 else { return nil }
+            let minutes = Int((seconds / 60).rounded())
+            return (index == 0 ? "below Z1 " : "Z\(index) ") + (minutes > 0 ? "\(minutes)m" : "<1m")
+        }
+        return parts.isEmpty ? "Zones: under 30 s in any zone" : parts.joined(separator: " · ")
     }
 }

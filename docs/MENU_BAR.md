@@ -61,6 +61,47 @@ After the date changes, failed refreshes show dashes rather than yesterday's tot
 
 These are wearable estimates for personal awareness, not medical measurements.
 
+## Your usual range and 7-day trend
+
+Under each stat the menu adds a second line comparing it with your own recent history:
+
+```text
+Resting heart rate   56 bpm · 7-day avg 54
+                     Usual 53 · most days 51–56 · 7 d ▃▄▃▂▅▆▇
+```
+
+| Part | Meaning |
+| --- | --- |
+| Usual | Median of the 28 complete days before today. |
+| Most days | 10th–90th percentile of those days. |
+| 7 d | Sparkline of the previous seven days, oldest first; `·` is a missing day. |
+| Building baseline (n of 7 days) | Fewer than seven usable days; no comparison is made. |
+
+These follow the [report rules](../ANALYSIS_GUIDE.md#dates-and-freshness): today is never part of
+its own baseline, a day fetched before it ended is treated as partial and skipped, missing days
+are not zeros, and at least seven observations are required. Steps, calories, intensity
+minutes, floors and distance are compared with **full-day** totals. Today's value is still
+accumulating, so it is expected to sit below "usual" until evening. The Personal API has no
+intraday step series, so the app cannot compare steps at the same time of day.
+Body Battery is compared using the daily high (its morning charge). The recent heart-rate
+average has no daily baseline.
+
+**Mark unusual resting HR and sleep score** (off by default) adds ↑ or ↓ in the menu bar
+when today's resting heart rate or sleep score is outside your "most days" range. Only these
+two are marked, because they are settled early in the day. A marker is a description of
+your own data, not a health alert.
+
+To build history, the app fetches the daily summary and sleep for each of the 28 previous
+days once, one request every 1.5 seconds, in the background after a refresh. That is
+about 56 requests on first run. The last three days are fetched again until a fetch
+made a full day after the day ended, because late watch uploads can change them. A 429
+from either the menu bar refresh or the history fetch pauses both until Garmin's retry time.
+Only the numbers needed for baselines are kept, in
+`~/Library/Application Support/Garmin Stats/history.json` (mode 600). Raw responses are not
+kept. The cache is tagged with a one-way hash of the key that fetched it and is never used
+with another key. Replacing or removing the key (from the menu, `--set-key` or
+`--delete-key`) clears it, and `uninstall.sh --forget` deletes it.
+
 ## Live heart rate
 
 Synced values are only as recent as the watch's last upload. For a live reading, most
@@ -80,6 +121,15 @@ icon (`Live 74` in text mode), in place of the synced heart-rate average. If tha
 hidden, the live reading goes first. It does not need the Personal API key. The menu shows the
 source device and when the session ends. **Stop live heart rate** (⌘L) ends it early.
 Turn off broadcasting on the watch afterwards; it uses noticeably more watch battery.
+
+During and after a session the menu shows a chart of the whole session. Gaps longer than
+10 seconds are left as breaks. Below the chart are the average, minimum and maximum. The
+average is weighted by time, and gaps count for at most 5 seconds. To also see time in
+heart-rate zones, choose **Live heart rate → Set max heart rate for zones…** and enter the
+maximum heart rate from your watch (*User Profile → Heart Rate Zones*). Zones use Garmin's
+default percentages of maximum: Z1 50–60 %, Z2 60–70 %, Z3 70–80 %, Z4 80–90 %, Z5 90 %+.
+The last session's chart and summary stay in the menu until you start another session
+or quit the app. They are never saved.
 
 | Situation | Behaviour |
 | --- | --- |
@@ -142,6 +192,8 @@ Everything is in the menu:
 | Heart rate average | Window for the average: 15, 30, 60 or 120 minutes. |
 | Refresh every | 5, 10, 15, 30 or 60 minutes. |
 | Show icons | SF Symbols, or short text labels (`Steps 8,412  HR 70 …`). |
+| Mark unusual resting HR and sleep score | ↑/↓ in the menu bar outside your usual range (off by default). |
+| Live heart rate → Set max heart rate for zones… | Enables time-in-zone for live sessions. |
 | Set dashboard address… | Adds **Open dashboard** (⌘D) for your private dashboard (`https://`, or `http://127.0.0.1` for local). |
 | Replace / Remove Garmin API key | Manage the saved key. |
 
@@ -155,7 +207,7 @@ Preferences are stored with `defaults` in the `org.garmin-tracker.menubar` domai
 ```
 
 `--print` fetches once with the saved key and prints the menu bar text and every
-stat. These are your health values, so avoid pasting the output into shared places.
+stat. Add `--baselines` to also fill the history cache and print each baseline line. These are your health values, so avoid pasting the output into shared places.
 `--day` shows a past date as it looked at the end of that day. Use `~/Applications/…` if
 the installer chose that location.
 
@@ -188,7 +240,8 @@ GARMIN_STATS_FIXTURE_DIR=/path/to/fixtures \
 are installed. `GARMIN_STATS_FIXTURE_DIR` makes the app or `--print` read `daily.json`,
 `heart_rate.json` and `sleep.json` from a folder instead of the network or keychain.
 Keep fixtures synthetic. `--render-preview` draws the status item on light and dark
-backgrounds for icon, text, error, no-key and live-session states.
+backgrounds for icon, text, error, no-key and live-session states, plus light and dark
+`-chart-*.png` images of a synthetic live session chart.
 
 | Code | Responsibility |
 | --- | --- |
@@ -196,6 +249,8 @@ backgrounds for icon, text, error, no-key and live-session states.
 | `GarminStatsCore/Stats.swift` | Stat catalogue, value validation, formatting and the heart-rate window. |
 | `GarminStatsCore/StatsService.swift` | Refresh budget, sleep/yesterday caching, back-off and stale-day handling. |
 | `GarminStatsCore/Preferences.swift`, `KeyStore.swift` | Saved choices and keychain access. |
-| `GarminStatsCore/LiveHeartRate.swift` | Heart Rate Measurement parsing and the timed live-session state machine. |
+| `GarminStatsCore/History.swift` | Past-day cache, baselines, sparklines, unusual markers and the slow history fetcher. |
+| `GarminStatsCore/LiveHeartRate.swift` | Heart Rate Measurement parsing, the timed live-session state machine and session summary/zones. |
+| `GarminStats/LiveChartView.swift` | Session chart drawn inside the menu. |
 | `GarminStats/LiveHeartRateMonitor.swift` | CoreBluetooth scan, connect and notifications for the Heart Rate service. |
 | `GarminStats/AppController.swift` | Status item, menu, prompts, live session timer and login item. |

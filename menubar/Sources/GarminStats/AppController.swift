@@ -17,6 +17,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let fixture = FixtureTransport.fromEnvironment()
     private lazy var service = StatsService(transport: fixture ?? URLSessionTransport())
+    /// Past days for personal baselines; fixtures use a throwaway cache, never the real one.
+    private lazy var history = HistoryService(
+        store: fixture == nil ? HistoryStore()
+            : HistoryStore(url: FileManager.default.temporaryDirectory
+                .appendingPathComponent("garmin-stats-fixture-history-\(ProcessInfo.processInfo.processIdentifier).json")),
+        transport: fixture ?? URLSessionTransport())
+    private var baselines: [StatKind: Baseline] = [:]
     private let keyStore = KeyStore()
     private var prefs = Preferences.load(AppController.defaults)
     private var state = ServiceState()
@@ -30,6 +37,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let liveMonitor = LiveHeartRateMonitor()
     private var liveTicker: Timer?
     private weak var liveStatusItem: NSMenuItem?
+    private weak var liveChart: LiveChartView?
+    private weak var liveSummaryItem: NSMenuItem?
+    private weak var liveZonesItem: NSMenuItem?
     /// Live heart rate needs the Bluetooth usage description in the app bundle's Info.plist.
     private var liveAvailable: Bool {
         Bundle.main.object(forInfoDictionaryKey: "NSBluetoothAlwaysUsageDescription") != nil
@@ -119,7 +129,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             liveTicker = nil
         }
         liveStatusItem?.title = liveStatus() ?? ""
+        updateLiveDetails()
         render()
+    }
+
+    /// Chart and totals for the current or last session; shown in the menu, never saved.
+    private func liveSummary() -> LiveSummary? {
+        live.flatMap { LiveSummary($0.points, maxHeartRate: prefs.maxHeartRate) }
+    }
+
+    private func updateLiveDetails() {
+        guard let live else { return }
+        liveChart?.points = live.points
+        liveChart?.start = live.startedAt
+        liveChart?.end = live.isActive ? max(Date(), live.startedAt.addingTimeInterval(60)) : (live.endedAt ?? Date())
+        let summary = liveSummary()
+        liveSummaryItem?.title = summary.map { "   " + $0.headline } ?? ""
+        liveSummaryItem?.isHidden = summary == nil
+        liveZonesItem?.title = summary?.zoneText.map { "   " + $0 } ?? ""
+        liveZonesItem?.isHidden = summary?.zoneText == nil
     }
 
     private func liveStatus() -> String? {
@@ -151,7 +179,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task {
             state = await service.refresh(key: key, builder: builder, force: force)
             refreshing = false
+            await updateBaselines(key: key)
             render()
+            updateHistory(key: key)
             if let pending = pendingRefresh {
                 pendingRefresh = nil
                 refresh(force: pending)
@@ -159,12 +189,40 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Fetches any missing past days in the background (slowly), then recomputes baselines.
+    /// Skipped while Garmin has asked to wait, or when the key changed since the refresh began.
+    private func updateHistory(key: String?) {
+        guard let key, key == self.key, state.retryAt.map({ $0 <= Date() }) ?? true else { return }
+        Task {
+            let changed = await history.update(key: key, today: calendarDay(Date()))
+            guard key == self.key else { return }
+            if let retry = await history.retryAt, retry > Date() {
+                await service.rateLimited(until: retry)
+                if !refreshing { state = await service.current() }
+            }
+            if changed { await updateBaselines(key: key) }
+            render()
+        }
+    }
+
+    private func updateBaselines(key: String?) async {
+        guard key != nil else {
+            baselines = [:]
+            return
+        }
+        let days = await history.history(key: key)
+        let today = calendarDay(Date())
+        baselines = Dictionary(uniqueKeysWithValues: StatKind.allCases.map {
+            ($0, Baseline.compute($0, history: days, today: today, timeZone: .current))
+        })
+    }
+
     // MARK: Menu bar
 
     private func render() {
         guard let button = statusItem.button else { return }
         let segments = Self.segments(prefs: prefs, state: state, hasKey: key != nil,
-                                     live: live, now: Date())
+                                     live: live, now: Date(), baselines: baselines)
         button.image = StatusImage.make(segments)
         let summary = segments.map(\.1).joined(separator: ", ")
         button.setAccessibilityLabel("Garmin stats: " + summary)
@@ -174,8 +232,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     nonisolated static let liveSymbol = "waveform.path.ecg"
 
     nonisolated static func segments(prefs: Preferences, state: ServiceState, hasKey: Bool,
-                                     live: LiveHeartRateSession? = nil,
-                                     now: Date = Date()) -> [(String?, String)] {
+                                     live: LiveHeartRateSession? = nil, now: Date = Date(),
+                                     baselines: [StatKind: Baseline] = [:]) -> [(String?, String)] {
         var segments: [(String?, String)]
         if !hasKey {
             segments = [("heart.text.square", "Set key")]
@@ -184,8 +242,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if prefs.barStats.isEmpty {
             segments = [("heart.text.square", "")]
         } else {
-            segments = barSegments(state.snapshot, stats: prefs.barStats).map { kind, text in
-                prefs.showIcons ? (kind.symbol, text) : (nil, "\(kind.shortLabel) \(text)")
+            segments = barSegments(state.snapshot, stats: prefs.barStats).map { kind, value in
+                let marker = prefs.markUnusual
+                    ? unusualMarker(kind, value: state.snapshot?.reading(kind).value, baseline: baselines[kind]) : ""
+                let text = value + marker
+                return prefs.showIcons ? (kind.symbol, text) : (nil, "\(kind.shortLabel) \(text)")
             }
         }
         // Keep showing the last good values, flagged, when the latest refresh failed.
@@ -224,10 +285,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let latest = state.snapshot?.latestHeartRateSample {
             menu.addItem(label("Newest watch reading \(time(latest))"))
         }
-        if let status = liveStatus() {
+        if let status = liveStatus(), let live {
             let item = label(status)
             liveStatusItem = item
             menu.addItem(item)
+            if live.isActive || !live.points.isEmpty {
+                let chart = NSMenuItem()
+                let view = LiveChartView(frame: .zero)
+                chart.view = view
+                liveChart = view
+                menu.addItem(chart)
+                let summary = label("")
+                liveSummaryItem = summary
+                menu.addItem(summary)
+                if prefs.maxHeartRate != nil {
+                    let zones = label("")
+                    liveZonesItem = zones
+                    menu.addItem(zones)
+                }
+                updateLiveDetails()
+            }
         }
         menu.addItem(.separator())
 
@@ -238,7 +315,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.representedObject = kind.rawValue
             item.state = prefs.shows(kind) ? .on : .off
             item.image = symbol(kind.symbol, size: 13)
-            item.attributedTitle = statTitle(kind.title, reading?.detail ?? "—")
+            let builder = Self.builder(prefs)
+            item.attributedTitle = statTitle(kind.title, reading?.detail ?? "—",
+                                             baseline: key == nil ? nil : builder.baselineText(kind, baselines[kind]))
             item.toolTip = prefs.shows(kind) ? "Click to hide from the menu bar" : "Click to show in the menu bar"
             menu.addItem(item)
         }
@@ -252,6 +331,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let icons = action("Show icons", #selector(toggleIcons))
         icons.state = prefs.showIcons ? .on : .off
         menu.addItem(icons)
+        let unusual = action("Mark unusual resting HR and sleep score", #selector(toggleUnusual))
+        unusual.state = prefs.markUnusual ? .on : .off
+        unusual.toolTip = "Adds ↑ or ↓ in the menu bar when outside the range of most of your last 28 days"
+        menu.addItem(unusual)
         menu.addItem(.separator())
 
         if liveAvailable { menu.addItem(liveMenu()) }
@@ -290,6 +373,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             choice.tag = minutes
             submenu.addItem(choice)
         }
+        submenu.addItem(.separator())
+        submenu.addItem(action(prefs.maxHeartRate.map { "Max heart rate for zones: \($0)…" }
+                                   ?? "Set max heart rate for zones…", #selector(promptForMaxHeartRate)))
         item.submenu = submenu
         return item
     }
@@ -336,7 +422,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
-    private func statTitle(_ title: String, _ detail: String) -> NSAttributedString {
+    private func statTitle(_ title: String, _ detail: String, baseline: String?) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.tabStops = [NSTextTab(textAlignment: .left, location: 170)]
         let text = NSMutableAttributedString(string: title + "\t", attributes: [
@@ -346,6 +432,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular),
             .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: style,
         ]))
+        if let baseline {
+            text.append(NSAttributedString(string: "\n\t" + baseline, attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular),
+                .foregroundColor: NSColor.tertiaryLabelColor, .paragraphStyle: style,
+            ]))
+        }
         return text
     }
 
@@ -378,6 +470,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         savePreferences()
     }
 
+    @objc private func toggleUnusual() {
+        prefs.markUnusual.toggle()
+        savePreferences()
+    }
+
     @objc private func toggleIcons() {
         prefs.showIcons.toggle()
         savePreferences()
@@ -388,6 +485,27 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func startLiveAction(_ sender: NSMenuItem) { startLive(minutes: sender.tag) }
 
     @objc private func stopLiveAction() { stopLive(.stopped) }
+
+    @objc private func promptForMaxHeartRate() {
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        field.placeholderString = "e.g. 185"
+        field.stringValue = prefs.maxHeartRate.map(String.init) ?? ""
+        let saved = ask("Max heart rate for zones",
+                        "Use the maximum heart rate set on your watch (User Profile → Heart Rate Zones). "
+                            + "Live sessions then show time in zones 1–5. Leave empty to hide zones.",
+                        field: field)
+        guard saved == true else { return }
+        let text = field.stringValue.trimmingCharacters(in: .whitespaces)
+        if text.isEmpty {
+            prefs.maxHeartRate = nil
+        } else if let value = Int(text), Preferences.maxHeartRateRange.contains(value) {
+            prefs.maxHeartRate = value
+        } else {
+            inform("Enter a whole number between 100 and 230.")
+            return
+        }
+        savePreferences()
+    }
 
     @objc private func openDashboard() {
         if let url = prefs.dashboardURL { NSWorkspace.shared.open(url) }
@@ -435,6 +553,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         key = keyStore.read()
         Task {
             await service.reset()
+            await history.reset() // the new key may belong to another account
+            baselines = [:]
             state = await service.current()
             refresh(force: true)
         }
@@ -446,6 +566,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let builder = Self.builder(prefs)
         Task {
             state = await service.refresh(key: nil, builder: builder)
+            await history.reset()
+            baselines = [:]
             render()
         }
     }

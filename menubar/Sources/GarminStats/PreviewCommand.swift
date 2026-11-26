@@ -56,6 +56,37 @@ enum PreviewCommand {
                   let png = rep.representation(using: .png, properties: [:]) else { return 1 }
             do { try png.write(to: URL(fileURLWithPath: path)) } catch { return 1 }
             print(path)
+            // Live chart with a synthetic 10-minute session, including a dropout.
+            let chart = LiveChartView(frame: .zero)
+            var points: [LivePoint] = []
+            for second in stride(from: 0, to: 600, by: 1) where !(300..<330).contains(second) {
+                let bpm = 70 + Int(40 * sin(Double(second) / 120)) + (second % 7 == 0 ? 2 : 0)
+                points.append(LivePoint(at: now.addingTimeInterval(Double(second)), bpm: max(bpm, 62)))
+            }
+            chart.points = points
+            chart.start = now
+            chart.end = now.addingTimeInterval(600)
+            for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                chart.appearance = NSAppearance(named: appearance)
+                let output = path.replacingOccurrences(of: ".png", with: "-chart-\(suffix).png")
+                guard let bitmap = chart.bitmapImageRepForCachingDisplay(in: chart.bounds) else { return 1 }
+                chart.appearance!.performAsCurrentDrawingAppearance {
+                    chart.cacheDisplay(in: chart.bounds, to: bitmap)
+                }
+                let framed = NSImage(size: chart.bounds.size)
+                framed.lockFocus()
+                (appearance == .aqua ? NSColor(white: 0.97, alpha: 1) : NSColor(white: 0.16, alpha: 1)).setFill()
+                chart.bounds.fill()
+                bitmap.draw(in: chart.bounds, from: .zero, operation: .sourceOver, fraction: 1,
+                            respectFlipped: true, hints: nil)
+                framed.unlockFocus()
+                guard let data = framed.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?
+                    .representation(using: .png, properties: [:]) else { return 1 }
+                try? data.write(to: URL(fileURLWithPath: output))
+                print(output)
+                let summary = LiveSummary(points, maxHeartRate: 185)!
+                print(summary.headline, "|", summary.zoneText ?? "")
+            }
             return 0
         }
     }

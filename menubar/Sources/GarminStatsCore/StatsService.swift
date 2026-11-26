@@ -160,6 +160,14 @@ public actor StatsService {
         }
     }
 
+    /// Applies a rate limit Garmin gave another requester using the same key (the history
+    /// backfill), so refreshes also wait.
+    public func rateLimited(until date: Date, now: Date = Date()) {
+        guard date > now, date > (state.retryAt ?? .distantPast) else { return }
+        state.retryAt = date
+        state.error = .rateLimited(retryAfter: date.timeIntervalSince(now))
+    }
+
     /// Recomputes the snapshot from the last data when only display preferences changed.
     public func rebuild(builder: SnapshotBuilder) -> ServiceState {
         if lastRaw != nil { state.snapshot = build(builder) }

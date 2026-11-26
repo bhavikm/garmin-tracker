@@ -10,6 +10,11 @@ public struct Preferences: Equatable, Sendable {
     public var heartRateWindowMinutes = 30
     public var refreshMinutes = 10
     public var showIcons = true
+    /// Adds ↑/↓ after resting heart rate or sleep score when outside your usual range.
+    public var markUnusual = false
+    /// Maximum heart rate for live-session zones (as set on the watch); nil hides zones.
+    public var maxHeartRate: Int?
+    public static let maxHeartRateRange = 100...230
     /// Optional private dashboard address opened from the menu.
     public var dashboardURL: URL?
 
@@ -40,6 +45,8 @@ public struct Preferences: Equatable, Sendable {
             prefs.refreshMinutes = value
         }
         prefs.showIcons = stored.showIcons ?? true
+        prefs.markUnusual = stored.markUnusual ?? false
+        prefs.maxHeartRate = stored.maxHeartRate.flatMap { maxHeartRateRange.contains($0) ? $0 : nil }
         prefs.dashboardURL = stored.dashboardURL.flatMap(validDashboardURL)
         return prefs
     }
@@ -48,6 +55,7 @@ public struct Preferences: Equatable, Sendable {
         let stored = Stored(barStats: barStats.map(\.rawValue),
                             heartRateWindowMinutes: heartRateWindowMinutes,
                             refreshMinutes: refreshMinutes, showIcons: showIcons,
+                            markUnusual: markUnusual, maxHeartRate: maxHeartRate,
                             dashboardURL: dashboardURL?.absoluteString)
         if let data = try? JSONEncoder().encode(stored) { defaults.set(data, forKey: Self.storageKey) }
     }
@@ -66,6 +74,8 @@ public struct Preferences: Equatable, Sendable {
         var heartRateWindowMinutes: Int?
         var refreshMinutes: Int?
         var showIcons: Bool?
+        var markUnusual: Bool?
+        var maxHeartRate: Int?
         var dashboardURL: String?
     }
 }

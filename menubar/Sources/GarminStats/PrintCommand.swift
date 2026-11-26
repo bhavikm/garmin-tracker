@@ -36,9 +36,28 @@ enum PrintCommand {
             let sameDay = Calendar.current.isDate(latest, inSameDayAs: now)
             print("Newest heart-rate sample: \(latest.formatted(date: sameDay ? .omitted : .abbreviated, time: .shortened))")
         }
+        // `--baselines` also fills the history cache (slowly, ~1.5 s per request) like the app.
+        var baselines: [StatKind: Baseline] = [:]
+        // Not while Garmin has asked to wait (the history requests use the same key).
+        if args.contains("--baselines"), state.retryAt.map({ $0 <= Date() }) ?? true {
+            let store = fixture == nil ? HistoryStore()
+                : HistoryStore(url: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("garmin-stats-fixture-history-\(UUID().uuidString).json"))
+            defer { if fixture != nil { store.delete() } }
+            let history = HistoryService(store: store, transport: fixture ?? URLSessionTransport(), pause: fixture == nil ? .milliseconds(1500) : .zero)
+            let due = HistoryService.due(await history.history(key: key), today: snapshot.day, now: Date(),
+                                         timeZone: .current).count
+            if due > 0 { fputs("Fetching \(due) past days…\n", stderr) }
+            await history.update(key: key, today: snapshot.day)
+            let days = await history.history(key: key)
+            for kind in StatKind.allCases {
+                baselines[kind] = Baseline.compute(kind, history: days, today: snapshot.day, timeZone: .current)
+            }
+        }
         for kind in StatKind.allCases {
             let marker = prefs.shows(kind) ? "*" : " "
             print("\(marker) \(kind.title): \(snapshot.reading(kind).detail)")
+            if let line = builder.baselineText(kind, baselines[kind]) { print("      \(line)") }
         }
         return 0
     }

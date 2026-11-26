@@ -16,5 +16,6 @@ echo "Removed the app and login item."
 if [ "${1:-}" = "--forget" ]; then
   security delete-generic-password -s "$LABEL" -a garmin-personal-api-key >/dev/null 2>&1 || true
   defaults delete "$LABEL" >/dev/null 2>&1 || true
-  echo "Removed the saved key and preferences."
+  rm -rf "$HOME/Library/Application Support/Garmin Stats"
+  echo "Removed the saved key, preferences and cached history."
 fi

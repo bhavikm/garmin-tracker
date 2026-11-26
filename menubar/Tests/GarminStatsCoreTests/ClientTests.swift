@@ -305,3 +305,23 @@ final class SlowTransport: HTTPTransport, @unchecked Sendable {
     let state = await service.refresh(key: "new-key-456", builder: builder())
     #expect(state.snapshot?.reading(.steps).value == 99)
 }
+
+@Test func rateLimitFromHistoryPausesRefreshes() async throws {
+    let fake = FakeTransport([
+        tokenPath: [.init(status: 200, body: "tok")],
+        "usersummary": [.init(status: 200, body: #"{"totalSteps":10}"#)],
+        "dailyHeartRate": [.init(status: 200, body: "{}")],
+        "dailySleep": [.init(status: 204, body: "")],
+    ])
+    let service = StatsService(transport: fake)
+    let now = Date()
+    _ = await service.refresh(key: "secret-key", builder: builder(), now: now)
+    let before = fake.count("usersummary")
+    await service.rateLimited(until: now.addingTimeInterval(600), now: now)
+    _ = await service.refresh(key: "secret-key", builder: builder(), now: now.addingTimeInterval(60))
+    #expect(fake.count("usersummary") == before)
+    #expect(await service.current().retryAt == now.addingTimeInterval(600))
+    // An earlier deadline never shortens the wait.
+    await service.rateLimited(until: now.addingTimeInterval(300), now: now)
+    #expect(await service.current().retryAt == now.addingTimeInterval(600))
+}
