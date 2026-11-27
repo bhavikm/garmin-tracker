@@ -1,5 +1,13 @@
 import Foundation
 
+/// Where the floating live heart-rate window sits.
+public enum FloatingLevel: String, CaseIterable, Sendable {
+    /// Above all windows, including full-screen apps.
+    case onTop
+    /// Just above the desktop icons, behind other windows.
+    case desktop
+}
+
 public struct Preferences: Equatable, Sendable {
     public static let heartRateWindows = [15, 30, 60, 120]
     public static let refreshIntervals = [5, 10, 15, 30, 60]
@@ -17,6 +25,13 @@ public struct Preferences: Equatable, Sendable {
     public static let maxHeartRateRange = 100...230
     /// Optional private dashboard address opened from the menu.
     public var dashboardURL: URL?
+    /// Shows a movable window with the live reading and chart during live sessions.
+    public var floatingWindow = false
+    public var floatingLevel = FloatingLevel.onTop
+    /// No frosted background: only the number, text and line show over what's behind.
+    public var floatingClear = false
+    /// Clicks pass through the window, so it can't be moved by accident.
+    public var floatingLocked = false
 
     public init() {}
 
@@ -48,6 +63,10 @@ public struct Preferences: Equatable, Sendable {
         prefs.markUnusual = stored.markUnusual ?? false
         prefs.maxHeartRate = stored.maxHeartRate.flatMap { maxHeartRateRange.contains($0) ? $0 : nil }
         prefs.dashboardURL = stored.dashboardURL.flatMap(validDashboardURL)
+        prefs.floatingWindow = stored.floatingWindow ?? false
+        prefs.floatingLevel = stored.floatingLevel.flatMap(FloatingLevel.init(rawValue:)) ?? .onTop
+        prefs.floatingClear = stored.floatingClear ?? false
+        prefs.floatingLocked = stored.floatingLocked ?? false
         return prefs
     }
 
@@ -56,7 +75,9 @@ public struct Preferences: Equatable, Sendable {
                             heartRateWindowMinutes: heartRateWindowMinutes,
                             refreshMinutes: refreshMinutes, showIcons: showIcons,
                             markUnusual: markUnusual, maxHeartRate: maxHeartRate,
-                            dashboardURL: dashboardURL?.absoluteString)
+                            dashboardURL: dashboardURL?.absoluteString,
+                            floatingWindow: floatingWindow, floatingLevel: floatingLevel.rawValue,
+                            floatingClear: floatingClear, floatingLocked: floatingLocked)
         if let data = try? JSONEncoder().encode(stored) { defaults.set(data, forKey: Self.storageKey) }
     }
 
@@ -77,5 +98,9 @@ public struct Preferences: Equatable, Sendable {
         var markUnusual: Bool?
         var maxHeartRate: Int?
         var dashboardURL: String?
+        var floatingWindow: Bool?
+        var floatingLevel: String?
+        var floatingClear: Bool?
+        var floatingLocked: Bool?
     }
 }

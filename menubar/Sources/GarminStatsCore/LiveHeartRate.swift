@@ -53,6 +53,9 @@ public struct LiveHeartRateSession: Equatable, Sendable {
     public static let durations = [15, 30, 60, 120]
     /// Give up if no broadcasting sensor is found within this time.
     public static let searchTimeout: TimeInterval = 60
+    /// A found watch can take most of a minute to accept the connection (seen with a fēnix 6
+    /// right after another connection was released), so connecting gets its own, longer limit.
+    public static let connectTimeout: TimeInterval = 120
     /// A connected sensor that has sent nothing for this long has lost signal.
     public static let staleAfter: TimeInterval = 15
     /// End the session if the signal stays lost this long.
@@ -139,9 +142,11 @@ public struct LiveHeartRateSession: Equatable, Sendable {
         let before = phase
         if now >= endsAt {
             end(.finished, at: now)
-        } else if phase == .searching || phase == .connecting,
-                  latestAt == nil, now.timeIntervalSince(startedAt) >= Self.searchTimeout {
+        } else if phase == .searching, latestAt == nil,
+                  now.timeIntervalSince(phaseSince) >= Self.searchTimeout {
             end(.notFound, at: now)
+        } else if phase == .connecting, now.timeIntervalSince(phaseSince) >= Self.connectTimeout {
+            end(latestAt == nil ? .notFound : .signalLost, at: now)
         } else if phase == .signalLost, now.timeIntervalSince(phaseSince) >= Self.reconnectTimeout {
             end(.signalLost, at: now)
         } else if phase == .streaming, latestAt.map({ now.timeIntervalSince($0) >= Self.staleAfter }) ?? true {
@@ -172,7 +177,7 @@ public struct LiveHeartRateSession: Equatable, Sendable {
         let until = " · until \(clock(endsAt))"
         switch phase {
         case .searching: return "Live heart rate: looking for a broadcasting watch…" + until
-        case .connecting: return "Live heart rate: connecting\(source)…" + until
+        case .connecting: return "Live heart rate: connecting\(source) (can take a minute)…" + until
         case .streaming:
             if let bpm = liveBPM(now: now) { return "Live heart rate: \(bpm) bpm\(source)" + until }
             return "Live heart rate: no reading (is the watch worn?)" + until
@@ -186,6 +191,36 @@ public struct LiveHeartRateSession: Equatable, Sendable {
     private mutating func move(_ next: Phase, at now: Date) {
         phase = next
         phaseSince = now
+    }
+}
+
+public extension LiveHeartRateSession {
+    /// How long the floating window stays up after a session ends, showing its summary.
+    static let floatingLinger: TimeInterval = 60
+
+    /// Whether the floating window should be visible: during the session and briefly after.
+    func showsFloating(now: Date) -> Bool {
+        if isActive { return true }
+        guard let endedAt else { return false }
+        return now.timeIntervalSince(endedAt) < Self.floatingLinger
+    }
+
+    /// The small line under the large number in the floating window (empty while streaming
+    /// without a max heart rate).
+    func floatingDetail(now: Date, maxHeartRate: Int?) -> String {
+        switch phase {
+        case .searching: return "Looking for a broadcasting watch…"
+        case .connecting: return "Connecting (can take a minute)…"
+        case .signalLost: return "Signal lost, reconnecting…"
+        case .streaming:
+            guard let bpm = liveBPM(now: now) else { return "No reading (is the watch worn?)" }
+            guard let maxHeartRate else { return "" }
+            let zone = LiveSummary.zone(bpm, maxHeartRate: maxHeartRate)
+            return zone == 0 ? "Below Z1" : "Zone \(zone)"
+        case .ended(let reason):
+            guard let summary = LiveSummary(points) else { return reason == .finished ? "Session finished" : "Ended" }
+            return "Ended · avg \(summary.average) · max \(summary.maximum)"
+        }
     }
 }
 
@@ -255,5 +290,19 @@ public struct LiveSummary: Equatable, Sendable {
             return (index == 0 ? "below Z1 " : "Z\(index) ") + (minutes > 0 ? "\(minutes)m" : "<1m")
         }
         return parts.isEmpty ? "Zones: under 30 s in any zone" : parts.joined(separator: " · ")
+    }
+}
+
+public enum ChartLabels {
+    /// Vertical centres for the max and min labels: at their values, but pushed apart
+    /// symmetrically when closer than `gap`, and kept within `bounds`.
+    public static func place(high: Double, low: Double, gap: Double,
+                             bounds: ClosedRange<Double>) -> (high: Double, low: Double) {
+        guard high - low < gap else { return (high, low) }
+        let middle = (high + low) / 2
+        var top = middle + gap / 2, bottom = middle - gap / 2
+        if top > bounds.upperBound { bottom -= top - bounds.upperBound; top = bounds.upperBound }
+        if bottom < bounds.lowerBound { top += bounds.lowerBound - bottom; bottom = bounds.lowerBound }
+        return (top, bottom)
     }
 }

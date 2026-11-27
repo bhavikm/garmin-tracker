@@ -53,6 +53,7 @@ FILES = [
     "menubar/Sources/GarminStatsCore/StatsService.swift",
     "menubar/Sources/GarminStats/AppController.swift",
     "menubar/Sources/GarminStats/LiveChartView.swift",
+    "menubar/Sources/GarminStats/FloatingHeartRateWindow.swift",
     "menubar/Sources/GarminStats/LiveHeartRateMonitor.swift",
     "menubar/Sources/GarminStats/PreviewCommand.swift",
     "menubar/Sources/GarminStats/PrintCommand.swift",

@@ -12,7 +12,7 @@ final class LiveChartView: NSView {
     var end = Date() { didSet { needsDisplay = true } }
 
     override init(frame: NSRect) {
-        super.init(frame: NSRect(origin: frame.origin, size: Self.size))
+        super.init(frame: NSRect(origin: frame.origin, size: frame.size == .zero ? Self.size : frame.size))
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -46,10 +46,19 @@ final class LiveChartView: NSView {
             rule.lineWidth = 0.5
             rule.stroke()
         }
-        NSAttributedString(string: "\(high)", attributes: small)
-            .draw(at: NSPoint(x: plot.minX + 14, y: area.minY + area.height * CGFloat((Double(high) - lo) / (hi - lo)) - 7))
-        NSAttributedString(string: "\(low)", attributes: small)
-            .draw(at: NSPoint(x: plot.minX + 14, y: area.minY + area.height * CGFloat((Double(low) - lo) / (hi - lo)) - 7))
+        func y(_ bpm: Int) -> Double { Double(area.minY + area.height * CGFloat((Double(bpm) - lo) / (hi - lo))) }
+        let highLabel = NSAttributedString(string: "\(high)", attributes: small)
+        let lineHeight = Double(highLabel.size().height)
+        if high == low {
+            highLabel.draw(at: NSPoint(x: plot.minX + 14, y: y(high) - lineHeight / 2))
+        } else {
+            // Close values would overlap: keep a line's height between the two labels.
+            let placed = ChartLabels.place(high: y(high), low: y(low), gap: lineHeight,
+                                           bounds: Double(bounds.minY) + lineHeight / 2 ... Double(bounds.maxY) - lineHeight / 2)
+            highLabel.draw(at: NSPoint(x: plot.minX + 14, y: placed.high - lineHeight / 2))
+            NSAttributedString(string: "\(low)", attributes: small)
+                .draw(at: NSPoint(x: plot.minX + 14, y: placed.low - lineHeight / 2))
+        }
 
         let line = NSBezierPath()
         line.lineWidth = 1.5

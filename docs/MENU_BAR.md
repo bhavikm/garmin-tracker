@@ -131,9 +131,32 @@ default percentages of maximum: Z1 50–60 %, Z2 60–70 %, Z3 70–80 %, Z4 80�
 The last session's chart and summary stay in the menu until you start another session
 or quit the app. They are never saved.
 
+### Floating window
+
+To keep live heart rate in view, turn on **Floating heart rate window → Show during live
+sessions**. During a session a small see-through window shows the current bpm in large
+type, your zone (when a max heart rate is set) and the chart. It
+never takes focus from the app you're using.
+
+- **Move it:** drag it anywhere, on any display. It reopens where you left it; if that
+  display is gone it returns to the top right. **Move to top right** resets it.
+- **Always on top** (default) keeps it above every window, on every Space and over
+  full-screen apps. **On the desktop, behind windows** places it just above the desktop
+  icons, like a widget, visible wherever no window covers it.
+- **Clear background** drops the frosted backdrop so only the number, text and line show,
+  with a soft shadow for contrast.
+- **Lock position** lets clicks pass through to whatever is underneath, so it can't be
+  moved by accident. Unlock it from the menu bar menu.
+- Right-click the window for the same options, **Stop live heart rate** and **Hide
+  floating window**.
+
+It appears when a session starts, shows the session's average and maximum for a minute
+after it ends, then hides. It shows nothing outside live sessions.
+
 | Situation | Behaviour |
 | --- | --- |
 | No broadcasting sensor within 60 seconds | Session ends: "No broadcasting watch found". |
+| Watch found but slow to accept the connection | Waits up to 2 minutes ("can take a minute"); a fēnix 6 has taken ~55 s right after a previous connection ended. |
 | Watch not worn / no skin contact | Connected, shows `—` ("is the watch worn?"). |
 | Nothing received for 15 seconds | `—`, keeps trying to reconnect; ends after 2 minutes without signal. |
 | Mac goes to sleep | Session stops. |
@@ -194,6 +217,7 @@ Everything is in the menu:
 | Show icons | SF Symbols, or short text labels (`Steps 8,412  HR 70 …`). |
 | Mark unusual resting HR and sleep score | ↑/↓ in the menu bar outside your usual range (off by default). |
 | Live heart rate → Set max heart rate for zones… | Enables time-in-zone for live sessions. |
+| Floating heart rate window | Movable window during live sessions: on top or on the desktop, frosted or clear, lockable. |
 | Set dashboard address… | Adds **Open dashboard** (⌘D) for your private dashboard (`https://`, or `http://127.0.0.1` for local). |
 | Replace / Remove Garmin API key | Manage the saved key. |
 
@@ -241,7 +265,8 @@ are installed. `GARMIN_STATS_FIXTURE_DIR` makes the app or `--print` read `daily
 `heart_rate.json` and `sleep.json` from a folder instead of the network or keychain.
 Keep fixtures synthetic. `--render-preview` draws the status item on light and dark
 backgrounds for icon, text, error, no-key and live-session states, plus light and dark
-`-chart-*.png` images of a synthetic live session chart.
+`-chart-*.png` images of a synthetic live session chart and `-floating-*.png` images of the
+floating window (frosted and clear; a translucent fill stands in for the on-screen blur).
 
 | Code | Responsibility |
 | --- | --- |
@@ -251,6 +276,7 @@ backgrounds for icon, text, error, no-key and live-session states, plus light an
 | `GarminStatsCore/Preferences.swift`, `KeyStore.swift` | Saved choices and keychain access. |
 | `GarminStatsCore/History.swift` | Past-day cache, baselines, sparklines, unusual markers and the slow history fetcher. |
 | `GarminStatsCore/LiveHeartRate.swift` | Heart Rate Measurement parsing, the timed live-session state machine and session summary/zones. |
-| `GarminStats/LiveChartView.swift` | Session chart drawn inside the menu. |
+| `GarminStats/LiveChartView.swift` | Session chart drawn inside the menu and the floating window. |
+| `GarminStats/FloatingHeartRateWindow.swift` | Movable, non-activating live heart-rate window. |
 | `GarminStats/LiveHeartRateMonitor.swift` | CoreBluetooth scan, connect and notifications for the Heart Rate service. |
 | `GarminStats/AppController.swift` | Status item, menu, prompts, live session timer and login item. |

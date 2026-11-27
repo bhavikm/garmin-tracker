@@ -34,6 +34,10 @@ func withScratchDefaults(_ body: (UserDefaults) -> Void) {
     prefs.showIcons = false
     prefs.markUnusual = true
     prefs.dashboardURL = URL(string: "https://example.workers.dev")
+    prefs.floatingWindow = true
+    prefs.floatingLevel = .desktop
+    prefs.floatingClear = true
+    prefs.floatingLocked = true
     prefs.save(defaults)
     let loaded = Preferences.load(defaults)
     #expect(loaded.barStats == [.heartRate, .bodyBattery, .sleepScore, .restingHeartRate, .stress])
@@ -41,13 +45,15 @@ func withScratchDefaults(_ body: (UserDefaults) -> Void) {
 } }
 
 @Test func toleratesUnknownAndInvalidStoredValues() { withScratchDefaults { defaults in
-    let stored = #"{"barStats":["steps","future_metric"],"heartRateWindowMinutes":7,"refreshMinutes":1,"dashboardURL":"http://evil.example"}"#
+    let stored = #"{"barStats":["steps","future_metric"],"heartRateWindowMinutes":7,"refreshMinutes":1,"dashboardURL":"http://evil.example","floatingLevel":"sideways"}"#
     defaults.set(Data(stored.utf8), forKey: Preferences.storageKey)
     let prefs = Preferences.load(defaults)
     #expect(prefs.barStats == [.steps])
     #expect(prefs.heartRateWindowMinutes == 30)
     #expect(prefs.refreshMinutes == 10)
     #expect(prefs.dashboardURL == nil)
+    #expect(prefs.floatingLevel == .onTop)
+    #expect(!prefs.floatingWindow)
     defaults.set(Data("not json".utf8), forKey: Preferences.storageKey)
     #expect(Preferences.load(defaults) == Preferences())
 } }

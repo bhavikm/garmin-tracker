@@ -40,6 +40,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private weak var liveChart: LiveChartView?
     private weak var liveSummaryItem: NSMenuItem?
     private weak var liveZonesItem: NSMenuItem?
+    /// Movable live heart-rate window (created on first use, kept for its position).
+    private var floating: FloatingHeartRatePanel?
+    private var floatingHideTimer: Timer?
     /// Live heart rate needs the Bluetooth usage description in the app bundle's Info.plist.
     private var liveAvailable: Bool {
         Bundle.main.object(forInfoDictionaryKey: "NSBluetoothAlwaysUsageDescription") != nil
@@ -88,6 +91,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func startLive(minutes: Int) {
         liveMonitor.stop()
         live = LiveHeartRateSession(start: Date(), minutes: minutes)
+        floatingHideTimer?.invalidate()
         liveMonitor.start()
         liveTicker?.invalidate()
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
@@ -123,10 +127,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func finishLiveIfEnded() {
-        if let live, !live.isActive {
+        if let live, !live.isActive, liveTicker != nil {
             liveMonitor.stop()
             liveTicker?.invalidate()
             liveTicker = nil
+            // Keep the floating window up briefly with the summary, then hide it.
+            floatingHideTimer?.invalidate()
+            floatingHideTimer = Timer.scheduledTimer(withTimeInterval: LiveHeartRateSession.floatingLinger,
+                                                     repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateFloating() }
+            }
         }
         liveStatusItem?.title = liveStatus() ?? ""
         updateLiveDetails()
@@ -138,16 +148,107 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         live.flatMap { LiveSummary($0.points, maxHeartRate: prefs.maxHeartRate) }
     }
 
+    /// The chart spans the session so far (at least a minute), or the whole ended session.
+    private func chartEnd(_ live: LiveHeartRateSession) -> Date {
+        live.isActive ? max(Date(), live.startedAt.addingTimeInterval(60)) : (live.endedAt ?? Date())
+    }
+
     private func updateLiveDetails() {
+        updateFloating()
         guard let live else { return }
         liveChart?.points = live.points
         liveChart?.start = live.startedAt
-        liveChart?.end = live.isActive ? max(Date(), live.startedAt.addingTimeInterval(60)) : (live.endedAt ?? Date())
+        liveChart?.end = chartEnd(live)
         let summary = liveSummary()
         liveSummaryItem?.title = summary.map { "   " + $0.headline } ?? ""
         liveSummaryItem?.isHidden = summary == nil
         liveZonesItem?.title = summary?.zoneText.map { "   " + $0 } ?? ""
         liveZonesItem?.isHidden = summary?.zoneText == nil
+    }
+
+    private func updateFloating() {
+        let now = Date()
+        guard prefs.floatingWindow, let live, live.showsFloating(now: now) else {
+            floating?.orderOut(nil)
+            return
+        }
+        let panel = floating ?? makeFloating()
+        panel.content.update(value: live.barText(now: now),
+                             detail: live.floatingDetail(now: now, maxHeartRate: prefs.maxHeartRate),
+                             points: live.points, start: live.startedAt, end: chartEnd(live))
+        if !panel.isVisible { panel.orderFrontRegardless() }
+    }
+
+    private func makeFloating() -> FloatingHeartRatePanel {
+        let panel = FloatingHeartRatePanel()
+        panel.apply(prefs)
+        panel.content.menuProvider = { [weak self] in self?.floatingMenu(contextual: true) }
+        floating = panel
+        return panel
+    }
+
+    /// Floating window settings, in the status menu and as the window's right-click menu.
+    private func floatingMenu(contextual: Bool = false) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        if contextual {
+            if live?.isActive == true { menu.addItem(action("Stop live heart rate", #selector(stopLiveAction))) }
+            menu.addItem(action("Hide floating window", #selector(toggleFloating)))
+            menu.addItem(.separator())
+        } else {
+            let show = action("Show during live sessions", #selector(toggleFloating))
+            show.state = prefs.floatingWindow ? .on : .off
+            menu.addItem(show)
+            menu.addItem(.separator())
+        }
+        for (level, title) in [(FloatingLevel.onTop, "Always on top"),
+                               (.desktop, "On the desktop, behind windows")] {
+            let item = action(title, #selector(setFloatingLevel(_:)))
+            item.representedObject = level.rawValue
+            item.state = prefs.floatingLevel == level ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let clear = action("Clear background", #selector(toggleFloatingClear))
+        clear.state = prefs.floatingClear ? .on : .off
+        menu.addItem(clear)
+        let lock = action("Lock position (clicks pass through)", #selector(toggleFloatingLock))
+        lock.state = prefs.floatingLocked ? .on : .off
+        menu.addItem(lock)
+        menu.addItem(action("Move to top right", #selector(resetFloatingPosition)))
+        return menu
+    }
+
+    private func floatingSettingsChanged() {
+        savePreferences()
+        floating?.apply(prefs)
+        updateFloating()
+    }
+
+    @objc private func toggleFloating() {
+        prefs.floatingWindow.toggle()
+        floatingSettingsChanged()
+    }
+
+    @objc private func setFloatingLevel(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let level = FloatingLevel(rawValue: raw) else { return }
+        prefs.floatingLevel = level
+        floatingSettingsChanged()
+    }
+
+    @objc private func toggleFloatingClear() {
+        prefs.floatingClear.toggle()
+        floatingSettingsChanged()
+    }
+
+    @objc private func toggleFloatingLock() {
+        prefs.floatingLocked.toggle()
+        floatingSettingsChanged()
+    }
+
+    @objc private func resetFloatingPosition() {
+        (floating ?? makeFloating()).placeDefault()
+        updateFloating()
     }
 
     private func liveStatus() -> String? {
@@ -337,7 +438,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(unusual)
         menu.addItem(.separator())
 
-        if liveAvailable { menu.addItem(liveMenu()) }
+        if liveAvailable {
+            menu.addItem(liveMenu())
+            let floatingItem = NSMenuItem(title: "Floating heart rate window", action: nil, keyEquivalent: "")
+            floatingItem.image = symbol("macwindow.on.rectangle", size: 13)
+            floatingItem.submenu = floatingMenu()
+            menu.addItem(floatingItem)
+        }
         let refresh = action("Refresh now", #selector(refreshNow), key: "r")
         refresh.isEnabled = key != nil && !refreshing
         menu.addItem(refresh)

@@ -133,3 +133,53 @@ let t0 = Date(timeIntervalSince1970: 1_800_000_000)
     for i in 0..<200 { points.append(LivePoint(at: t0.addingTimeInterval(Double(i)), bpm: i < 100 ? 125 : 165)) }
     #expect(LiveSummary(points, maxHeartRate: 200)?.zoneText == "Z2 2m · Z4 2m")
 }
+
+@Test func floatingWindowFollowsTheSession() {
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    var session = LiveHeartRateSession(start: start, minutes: 15)
+    #expect(session.showsFloating(now: start))
+    #expect(session.floatingDetail(now: start, maxHeartRate: nil) == "Looking for a broadcasting watch…")
+    session.found(name: "fenix 6", at: start)
+    session.receive(HeartRateSample(bpm: 140, contact: true), at: start.addingTimeInterval(1))
+    let now = start.addingTimeInterval(2)
+    #expect(session.floatingDetail(now: now, maxHeartRate: nil) == "")
+    #expect(session.floatingDetail(now: now, maxHeartRate: 185) == "Zone 3")
+    #expect(session.floatingDetail(now: now, maxHeartRate: 300) == "Below Z1")
+    session.receive(HeartRateSample(bpm: 150, contact: true), at: start.addingTimeInterval(3))
+    session.end(.stopped, at: start.addingTimeInterval(4))
+    #expect(session.floatingDetail(now: now, maxHeartRate: nil) == "Ended · avg 140 · max 150")
+    // Lingers with the summary for a minute, then hides.
+    #expect(session.showsFloating(now: start.addingTimeInterval(4 + 59)))
+    #expect(!session.showsFloating(now: start.addingTimeInterval(4 + 60)))
+}
+
+@Test func slowConnectionIsGivenTime() {
+    var s = LiveHeartRateSession(start: t0, minutes: 30)
+    s.found(name: "fenix 6 Pro", at: t0.addingTimeInterval(13))
+    // Still connecting well past the 60 s search limit (observed: ~55 s to connect).
+    s.tick(now: t0.addingTimeInterval(90))
+    #expect(s.phase == .connecting)
+    s.tick(now: t0.addingTimeInterval(13 + 120))
+    #expect(s.endReason == .notFound)
+
+    // A reconnect after signal loss that never completes ends as signal lost.
+    var r = LiveHeartRateSession(start: t0, minutes: 30)
+    r.found(name: "Watch", at: t0)
+    r.receive(HeartRateSample(bpm: 70, contact: true), at: t0.addingTimeInterval(1))
+    r.lostConnection(at: t0.addingTimeInterval(10))
+    r.found(name: "Watch", at: t0.addingTimeInterval(20))
+    r.tick(now: t0.addingTimeInterval(20 + 119))
+    #expect(r.phase == .connecting)
+    r.tick(now: t0.addingTimeInterval(20 + 120))
+    #expect(r.endReason == .signalLost)
+}
+
+@Test func chartLabelsDoNotOverlap() {
+    // Far apart: unchanged.
+    #expect(ChartLabels.place(high: 50, low: 10, gap: 14, bounds: 0...60) == (high: 50, low: 10))
+    // Close together: pushed apart around their middle.
+    #expect(ChartLabels.place(high: 32, low: 28, gap: 14, bounds: 0...60) == (high: 37, low: 23))
+    // Near an edge: shifted back inside the bounds, still a full gap apart.
+    #expect(ChartLabels.place(high: 59, low: 57, gap: 14, bounds: 7...53) == (high: 53, low: 39))
+    #expect(ChartLabels.place(high: 3, low: 1, gap: 14, bounds: 7...53) == (high: 21, low: 7))
+}

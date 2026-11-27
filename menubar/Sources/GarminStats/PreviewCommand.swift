@@ -87,6 +87,45 @@ enum PreviewCommand {
                 let summary = LiveSummary(points, maxHeartRate: 185)!
                 print(summary.headline, "|", summary.zoneText ?? "")
             }
+            // Floating window over a synthetic backdrop (the real frosted blur only renders
+            // on screen, so a translucent fill stands in for it here).
+            let floating = FloatingHeartRateView(frame: NSRect(origin: .zero, size: FloatingHeartRatePanel.size))
+            // Steady readings (2 bpm apart) check that the min and max labels don't overlap.
+            let steady = (0..<300).map { LivePoint(at: now.addingTimeInterval(Double($0)), bpm: 71 + $0 / 100 % 2 * 2) }
+            for (clear, narrow) in [(false, false), (true, false), (false, true)] {
+                floating.update(value: narrow ? "73" : "128", detail: narrow ? "" : "Zone 2",
+                                points: narrow ? steady : points, start: now,
+                                end: now.addingTimeInterval(narrow ? 300 : 600))
+                floating.clear = clear
+                for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                    floating.appearance = NSAppearance(named: appearance)
+                    let size = floating.bounds.size
+                    guard let bitmap = floating.bitmapImageRepForCachingDisplay(in: floating.bounds) else { return 1 }
+                    floating.appearance!.performAsCurrentDrawingAppearance {
+                        floating.cacheDisplay(in: floating.bounds, to: bitmap)
+                    }
+                    let canvas = NSRect(origin: .zero, size: NSSize(width: size.width + 40, height: size.height + 40))
+                    let framed = NSImage(size: canvas.size)
+                    framed.lockFocus()
+                    NSGradient(colors: [NSColor(red: 0.20, green: 0.35, blue: 0.55, alpha: 1),
+                                        NSColor(red: 0.75, green: 0.55, blue: 0.45, alpha: 1)])?
+                        .draw(in: canvas, angle: 30)
+                    let panel = NSRect(x: 20, y: 20, width: size.width, height: size.height)
+                    if !clear {
+                        (appearance == .aqua ? NSColor(white: 0.96, alpha: 0.72) : NSColor(white: 0.12, alpha: 0.72)).setFill()
+                        NSBezierPath(roundedRect: panel, xRadius: 16, yRadius: 16).fill()
+                    }
+                    bitmap.draw(in: panel, from: .zero, operation: .sourceOver, fraction: 1,
+                                respectFlipped: true, hints: nil)
+                    framed.unlockFocus()
+                    let output = path.replacingOccurrences(
+                        of: ".png", with: "-floating-\(narrow ? "steady" : clear ? "clear" : "frosted")-\(suffix).png")
+                    guard let data = framed.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?
+                        .representation(using: .png, properties: [:]) else { return 1 }
+                    try? data.write(to: URL(fileURLWithPath: output))
+                    print(output)
+                }
+            }
             return 0
         }
     }
