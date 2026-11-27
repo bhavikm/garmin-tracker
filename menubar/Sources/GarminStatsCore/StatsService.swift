@@ -19,6 +19,7 @@ public actor StatsService {
     private var client: GarminClient?
     private var clientKey: String?
     private let transport: HTTPTransport
+    private let gate: RateLimitGate
     private var state = ServiceState()
     private var sleepCache: (day: String, fetched: Date, data: Data?)?
     private var previousCache: (day: String, fetched: Date, daily: Data?, heartRate: Data?)?
@@ -28,8 +29,9 @@ public actor StatsService {
     private var generation = 0
     private var runningGeneration: Int?
 
-    public init(transport: HTTPTransport = URLSessionTransport()) {
+    public init(transport: HTTPTransport = URLSessionTransport(), gate: RateLimitGate = RateLimitGate()) {
         self.transport = transport
+        self.gate = gate
     }
 
     public func current() -> ServiceState { state }
@@ -61,7 +63,7 @@ public actor StatsService {
         }
         if clientKey != key {
             reset()
-            client = GarminClient(key: key, transport: transport)
+            client = GarminClient(key: key, transport: transport, gate: gate)
             clientKey = key
         }
         if runningGeneration == generation { return state }
@@ -84,7 +86,8 @@ public actor StatsService {
             var newSleep = sleepCache
             let sleepDue = sleepCache.map {
                 $0.day != day || now.timeIntervalSince($0.fetched) >= Self.sleepInterval
-                    || ($0.data == nil && now.timeIntervalSince($0.fetched) >= 15 * 60)
+                    // No score yet (no record, or a record still being scored): try sooner.
+                    || (!Self.hasSleepScore($0.data) && now.timeIntervalSince($0.fetched) >= 15 * 60)
             } ?? true
             if sleepDue {
                 switch await Self.capture({ try await client.read(.sleep, day: day) }) {
@@ -97,7 +100,11 @@ public actor StatsService {
             var newPrevious = previousCache
             let probe = builder.build(day: day, daily: parseObject(dailyData),
                                       heartRate: parseObject(heartRateData), sleep: nil, now: now)
-            if probe.reading(.heartRate).value == nil || probe.reading(.bodyBattery).value == nil,
+            // Shortly after midnight the heart-rate window also reaches back into yesterday.
+            let windowStart = now.addingTimeInterval(-Double(builder.heartRateWindowMinutes) * 60)
+            let windowCrossesMidnight = calendarDay(windowStart, timeZone: builder.timeZone) != day
+            if probe.reading(.heartRate).value == nil || probe.reading(.bodyBattery).value == nil
+                || windowCrossesMidnight,
                let yesterday = previousDay(day, timeZone: builder.timeZone) {
                 if let cache = previousCache, cache.day == yesterday,
                    now.timeIntervalSince(cache.fetched) < Self.sleepInterval {
@@ -127,7 +134,16 @@ public actor StatsService {
             guard started == generation else { return state }
             fail(error as? GarminError ?? .network, now: now, day: day)
         }
+        // The shared deadline was set when the 429 arrived (possibly by the history fetch).
+        if case .rateLimited? = state.error, let deadline = await gate.deadline {
+            state.retryAt = deadline
+        }
         return state
+    }
+
+    static func hasSleepScore(_ data: Data?) -> Bool {
+        let overall = (parseObject(data)?["sleepScores"] as? JSONObject)?["overall"] as? JSONObject
+        return number(overall?["value"], maximum: 100) != nil
     }
 
     private static func capture(_ work: @Sendable () async throws -> Data?) async -> Result<Data?, Error> {
@@ -158,14 +174,6 @@ public actor StatsService {
             state.snapshot = nil
             lastRaw = nil
         }
-    }
-
-    /// Applies a rate limit Garmin gave another requester using the same key (the history
-    /// backfill), so refreshes also wait.
-    public func rateLimited(until date: Date, now: Date = Date()) {
-        guard date > now, date > (state.retryAt ?? .distantPast) else { return }
-        state.retryAt = date
-        state.error = .rateLimited(retryAfter: date.timeIntervalSince(now))
     }
 
     /// Recomputes the snapshot from the last data when only display preferences changed.

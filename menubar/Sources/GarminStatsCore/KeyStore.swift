@@ -24,11 +24,37 @@ public struct KeyStore: Sendable {
             && !key.contains("\"") && !key.contains("\\") && !key.contains("'")
     }
 
-    public func read() -> String? {
+    /// `security` exits with this when the item does not exist.
+    static let notFound: Int32 = 44
+
+    public enum Lookup: Equatable, Sendable {
+        case found(String)
+        case missing
+        /// The keychain could not be read (e.g. locked); says nothing about the key.
+        case unavailable
+    }
+
+    public func lookup() -> Lookup {
         let result = run(["find-generic-password", "-s", service, "-a", Self.account, "-w"])
-        guard result.status == 0 else { return nil }
+        if result.status == Self.notFound { return .missing }
+        guard result.status == 0 else { return .unavailable }
         let key = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        return key.isEmpty ? nil : key
+        return key.isEmpty ? .missing : .found(key)
+    }
+
+    public func read() -> String? {
+        if case .found(let key) = lookup() { return key }
+        return nil
+    }
+
+    /// False only when the keychain shows that `key` was removed or replaced; an unreadable
+    /// keychain is not treated as a change.
+    public func stillHolds(_ key: String) -> Bool {
+        switch lookup() {
+        case .found(let saved): saved == key
+        case .missing: false
+        case .unavailable: true
+        }
     }
 
     public func save(_ key: String) throws {
@@ -40,8 +66,11 @@ public struct KeyStore: Sendable {
         guard result.status == 0, read() == key else { throw Failure.keychain(result.status) }
     }
 
-    public func delete() {
-        _ = run(["delete-generic-password", "-s", service, "-a", Self.account])
+    /// True when no key is saved afterwards (also when there was none).
+    @discardableResult
+    public func delete() -> Bool {
+        let status = run(["delete-generic-password", "-s", service, "-a", Self.account]).status
+        return status == 0 || status == Self.notFound
     }
 
     private func run(_ arguments: [String], input: String? = nil) -> (status: Int32, output: String) {

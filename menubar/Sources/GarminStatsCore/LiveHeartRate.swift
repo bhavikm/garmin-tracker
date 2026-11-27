@@ -58,7 +58,8 @@ public struct LiveHeartRateSession: Equatable, Sendable {
     public static let connectTimeout: TimeInterval = 120
     /// A connected sensor that has sent nothing for this long has lost signal.
     public static let staleAfter: TimeInterval = 15
-    /// End the session if the signal stays lost this long.
+    /// End the session if the signal stays lost this long (counted from when it was first
+    /// lost, however many reconnection attempts happen meanwhile).
     public static let reconnectTimeout: TimeInterval = 120
 
     public enum Phase: Equatable, Sendable {
@@ -90,6 +91,8 @@ public struct LiveHeartRateSession: Equatable, Sendable {
     public private(set) var latest: HeartRateSample?
     public private(set) var latestAt: Date?
     public private(set) var endedAt: Date?
+    /// When readings stopped, until they resume; one deadline for all reconnection attempts.
+    public private(set) var lostSince: Date?
     /// Usable readings of this session, in memory only (never saved).
     public private(set) var points: [LivePoint] = []
 
@@ -119,6 +122,7 @@ public struct LiveHeartRateSession: Equatable, Sendable {
         guard isActive else { return }
         latest = sample
         latestAt = now
+        lostSince = nil
         if sample.isUsable { points.append(LivePoint(at: now, bpm: sample.bpm)) }
         // Data is flowing even if this reading is unusable (e.g. watch not worn).
         if phase != .streaming { move(.streaming, at: now) }
@@ -126,6 +130,7 @@ public struct LiveHeartRateSession: Equatable, Sendable {
 
     public mutating func lostConnection(at now: Date) {
         guard isActive, phase != .searching else { return }
+        if latestAt != nil, lostSince == nil { lostSince = now }
         move(phase == .connecting && latestAt == nil ? .searching : .signalLost, at: now)
     }
 
@@ -145,11 +150,14 @@ public struct LiveHeartRateSession: Equatable, Sendable {
         } else if phase == .searching, latestAt == nil,
                   now.timeIntervalSince(phaseSince) >= Self.searchTimeout {
             end(.notFound, at: now)
-        } else if phase == .connecting, now.timeIntervalSince(phaseSince) >= Self.connectTimeout {
-            end(latestAt == nil ? .notFound : .signalLost, at: now)
-        } else if phase == .signalLost, now.timeIntervalSince(phaseSince) >= Self.reconnectTimeout {
+        } else if let lostSince, phase == .signalLost || phase == .connecting,
+                  now.timeIntervalSince(lostSince) >= Self.reconnectTimeout {
             end(.signalLost, at: now)
+        } else if phase == .connecting, latestAt == nil,
+                  now.timeIntervalSince(phaseSince) >= Self.connectTimeout {
+            end(.notFound, at: now)
         } else if phase == .streaming, latestAt.map({ now.timeIntervalSince($0) >= Self.staleAfter }) ?? true {
+            lostSince = latestAt ?? now
             move(.signalLost, at: now)
         }
         return phase != before

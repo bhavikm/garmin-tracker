@@ -130,3 +130,23 @@ func json(_ text: String) -> JSONObject { parseObject(Data(text.utf8))! }
     #expect(endOfDay("2026-13-40") == nil)
     #expect(endOfDay("2026-02-30") == nil)
 }
+
+@Test func heartRateWindowReachesBackPastMidnight() {
+    // 00:05 in Melbourne on 27 Nov 2026; yesterday's samples run to 23:59.
+    let midnight = startOfDay("2026-11-27", timeZone: melbourne)!
+    let ms = { (d: Date) in Int(d.timeIntervalSince1970 * 1000) }
+    let yesterday = json(#"{"heartRateValues":[[\#(ms(midnight.addingTimeInterval(-40 * 60))),50],[\#(ms(midnight.addingTimeInterval(-20 * 60))),60],[\#(ms(midnight.addingTimeInterval(-60))),70]]}"#)
+    let today = json(#"{"heartRateValues":[[\#(ms(midnight.addingTimeInterval(4 * 60))),80]]}"#)
+    let now = midnight.addingTimeInterval(5 * 60)
+    let s = builder(window: 30).build(day: "2026-11-27", daily: nil, heartRate: today, sleep: nil,
+                                      now: now, previousHeartRate: yesterday)
+    // Window (23:34, 00:04] → 60, 70 (yesterday) and 80 (today); 23:20 is outside.
+    #expect(s.reading(.heartRate).value == 70)
+    #expect(!s.reading(.heartRate).detail.contains("yesterday"))
+    // With nothing today yet, the window ends at yesterday's last sample and says so.
+    let fallback = builder(window: 30).build(day: "2026-11-27", daily: nil, heartRate: nil, sleep: nil,
+                                             now: now, previousHeartRate: yesterday)
+    // Window (23:29, 23:59] → 60, 70.
+    #expect(fallback.reading(.heartRate).value == 65)
+    #expect(fallback.reading(.heartRate).detail.contains("yesterday"))
+}

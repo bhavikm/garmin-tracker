@@ -41,6 +41,14 @@ final class LiveHeartRateMonitor: NSObject, CBCentralManagerDelegate, CBPeripher
         Self.log.info("stopped")
     }
 
+    /// Drops a connection that has gone silent so the normal reconnect path runs
+    /// (disconnect → scan or reuse → connect → subscribe).
+    func reconnect() {
+        guard wanted, let peripheral else { return }
+        Self.log.info("reconnecting a silent sensor")
+        central?.cancelPeripheralConnection(peripheral)
+    }
+
     private func connectOrScan() {
         guard wanted, let central, peripheral == nil else { return }
         // A sensor already connected to this Mac does not advertise; reuse it.

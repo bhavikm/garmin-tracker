@@ -129,8 +129,8 @@ public struct SnapshotBuilder {
     }
 
     /// `previousDaily`/`previousHeartRate` are yesterday's records. They are used only for the
-    /// continuous measures (Body Battery, recent heart rate) until today has its own values,
-    /// e.g. between midnight and the first watch upload; day totals never fall back.
+    /// continuous measures: Body Battery until today has its own value, and recent heart rate
+    /// whose window can span midnight (its samples are merged by time). Day totals never fall back.
     public func build(day: String, daily: JSONObject?, heartRate: JSONObject?, sleep: JSONObject?,
                       now: Date, previousDaily: JSONObject? = nil,
                       previousHeartRate: JSONObject? = nil) -> Snapshot {
@@ -150,9 +150,8 @@ public struct SnapshotBuilder {
             return "\(integer(value)) of \(integer(stepGoal)) goal (\(integer(100 * value / stepGoal))%)"
         }
 
-        var hr = heartRateAverage(heartRate, now: now)
-        let hrFromYesterday = hr.average == nil && previousHeartRate != nil
-        if hrFromYesterday { hr = heartRateAverage(previousHeartRate, now: now) }
+        let hr = heartRateAverage(heartRate, previous: previousHeartRate, now: now)
+        let hrFromYesterday = hr.endsYesterday
         put(.heartRate, hr.average.map { $0.rounded() }, integer, { value in
             var text = "\(integer(value)) bpm avg, \(heartRateWindowMinutes) min"
             if let end = hr.end { text += " to \(clock(end))" + (hrFromYesterday ? " yesterday" : "") }
@@ -236,25 +235,34 @@ public struct SnapshotBuilder {
         var average: Double?
         var latest: Double?
         var end: Date?
+        /// The newest sample is yesterday's (today has none yet).
+        var endsYesterday = false
     }
 
     /// Average of valid samples in the window ending at the newest sample (not at "now"):
-    /// Garmin only has readings up to the watch's last upload.
-    func heartRateAverage(_ payload: JSONObject?, now: Date) -> HeartRateWindow {
-        let rows = payload?["heartRateValues"] as? [Any] ?? []
+    /// Garmin only has readings up to the watch's last upload. Yesterday's samples count
+    /// where the window reaches back past midnight.
+    func heartRateAverage(_ payload: JSONObject?, previous: JSONObject? = nil, now: Date) -> HeartRateWindow {
         let skew: TimeInterval = 5 * 60
-        let samples: [(Date, Double)] = rows.compactMap { row in
-            guard let pair = row as? [Any], pair.count > 1,
-                  let ms = number(pair[0], minimum: 1), let bpm = number(pair[1], minimum: 1, maximum: 300)
-            else { return nil }
-            let time = Date(timeIntervalSince1970: ms / 1000)
-            return time <= now.addingTimeInterval(skew) ? (time, bpm) : nil
+        func samples(_ payload: JSONObject?) -> [(Date, Double)] {
+            (payload?["heartRateValues"] as? [Any] ?? []).compactMap { row in
+                guard let pair = row as? [Any], pair.count > 1,
+                      let ms = number(pair[0], minimum: 1), let bpm = number(pair[1], minimum: 1, maximum: 300)
+                else { return nil }
+                let time = Date(timeIntervalSince1970: ms / 1000)
+                return time <= now.addingTimeInterval(skew) ? (time, bpm) : nil
+            }
         }
-        guard let last = samples.max(by: { $0.0 < $1.0 }) else { return HeartRateWindow() }
+        let today = samples(payload)
+        let all = today + samples(previous)
+        guard let last = all.max(by: { $0.0 < $1.0 }) else { return HeartRateWindow() }
         let start = last.0.addingTimeInterval(-Double(heartRateWindowMinutes) * 60)
-        let window = samples.filter { $0.0 > start }.map(\.1)
+        // Each timestamp once, even if both days' records include it.
+        var seen = Set<Date>()
+        let window = all.filter { $0.0 > start && seen.insert($0.0).inserted }.map(\.1)
         return HeartRateWindow(average: window.reduce(0, +) / Double(window.count),
-                               latest: last.1, end: last.0)
+                               latest: last.1, end: last.0,
+                               endsYesterday: !today.contains { $0.0 == last.0 })
     }
 
     func integer(_ value: Double) -> String {

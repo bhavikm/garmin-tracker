@@ -63,18 +63,49 @@ public final class URLSessionTransport: NSObject, HTTPTransport, URLSessionTaskD
     }
 }
 
+/// Garmin's "slow down" deadline for one key, shared by everything that sends requests with
+/// it (menu bar refresh, yesterday's fallback, sleep and the history fetch). It is set when
+/// the 429 arrives and only ever extended, and every request checks it before going out.
+public actor RateLimitGate {
+    private let clock: @Sendable () -> Date
+    public private(set) var deadline: Date?
+
+    public init(clock: @escaping @Sendable () -> Date = { Date() }) { self.clock = clock }
+
+    /// Seconds still to wait, or nil when requests may go out.
+    public func remaining() -> TimeInterval? {
+        guard let deadline else { return nil }
+        let wait = deadline.timeIntervalSince(clock())
+        return wait > 0 ? wait : nil
+    }
+
+    /// Records a 429 received now; keeps the later of the old and new deadlines.
+    @discardableResult
+    public func limit(retryAfter: TimeInterval) -> Date {
+        let next = clock().addingTimeInterval(retryAfter)
+        deadline = max(deadline ?? next, next)
+        return deadline!
+    }
+
+    /// For a different key (it may be another account with its own limit).
+    public func reset() { deadline = nil }
+}
+
 public actor GarminClient {
     public static let host = URL(string: "https://personal.connectapi.garmin.com")!
     static let tokenPath = "/personalapitoken-service/personal-api/personal-api-key/token"
 
     private let key: String
     private let transport: HTTPTransport
+    private let gate: RateLimitGate
     private var token: String?
     private var pendingToken: Task<String, Error>?
 
-    public init(key: String, transport: HTTPTransport = URLSessionTransport()) {
+    public init(key: String, transport: HTTPTransport = URLSessionTransport(),
+                gate: RateLimitGate = RateLimitGate()) {
         self.key = key
         self.transport = transport
+        self.gate = gate
     }
 
     /// Returns the raw JSON body, or `nil` when Garmin has no record for that day.
@@ -149,14 +180,22 @@ public actor GarminClient {
     }
 
     private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        // Nothing goes out while Garmin has asked any requester using this key to wait.
+        if let wait = await gate.remaining() { throw GarminError.rateLimited(retryAfter: wait) }
+        let result: (Data, HTTPURLResponse)
         do {
-            return try await transport.send(request)
+            result = try await transport.send(request)
         } catch let error as GarminError {
             throw error
         } catch {
             // Never surface the underlying error: it can echo request details.
             throw GarminError.network
         }
+        if result.1.statusCode == 429 {
+            // Counted from when the answer arrived, not from when the refresh began.
+            await gate.limit(retryAfter: Self.retryAfter(result.1, now: Date()))
+        }
+        return result
     }
 
     private func check(_ response: HTTPURLResponse) throws {

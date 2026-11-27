@@ -28,11 +28,13 @@ directly. It uses the same read-only endpoints as `cloud_dashboard/personal/garm
 | --- | --- |
 | Daily summary and heart rate for today | Every refresh (default 10 minutes; choose 5–60). |
 | Last night's sleep | At most hourly, or every 15 minutes until a score exists. |
-| Yesterday's summary and heart rate | Hourly, only until today has a Body Battery value and heart-rate samples. |
+| Yesterday's summary and heart rate | Hourly, only while today lacks a Body Battery value or heart-rate samples, or while the heart-rate window reaches back past midnight. |
 
-It refreshes again after the Mac wakes and when the date changes. A `429` pauses
-requests for Garmin's `Retry-After` period (at least one minute, 15 minutes if unspecified).
-A rejected key pauses automatic retries for an hour. **Refresh now** retries at once.
+It refreshes again after the Mac wakes and when the date changes. A `429` pauses every
+request made with the key (refresh, sleep, yesterday and the history fetch) for Garmin's
+`Retry-After` period, counted from when the 429 arrived (at least one minute, 15 minutes if
+unspecified); even **Refresh now** waits for it. A rejected key pauses automatic retries
+for an hour; **Refresh now** retries that at once.
 The app writes nothing to the archive, Cloudflare, D1 or R2.
 
 Garmin only has readings up to the watch's last upload through Garmin Connect
@@ -55,7 +57,9 @@ Missing values show as `—`, never `0`. A genuine zero, such as no steps yet, i
 as `0`. Negative markers, booleans and invalid zero heart rates count as missing,
 the same as the [report rules](../ANALYSIS_GUIDE.md#metrics-and-interpretation).
 Between midnight and the first watch upload, Body Battery and heart rate show
-yesterday's last reading, labelled "yesterday" in the menu. Daily totals never fall
+yesterday's last reading, labelled "yesterday" in the menu. Just after midnight the
+heart-rate window includes yesterday's last samples, so a 30-minute average at 00:05
+still covers 30 minutes. Daily totals never fall
 back to yesterday. If a refresh fails, the last good values stay with a ⚠︎ marker.
 After the date changes, failed refreshes show dashes rather than yesterday's totals.
 
@@ -158,7 +162,7 @@ after it ends, then hides. It shows nothing outside live sessions.
 | No broadcasting sensor within 60 seconds | Session ends: "No broadcasting watch found". |
 | Watch found but slow to accept the connection | Waits up to 2 minutes ("can take a minute"); a fēnix 6 has taken ~55 s right after a previous connection ended. |
 | Watch not worn / no skin contact | Connected, shows `—` ("is the watch worn?"). |
-| Nothing received for 15 seconds | `—`, keeps trying to reconnect; ends after 2 minutes without signal. |
+| Nothing received for 15 seconds | `—`, drops the silent connection and reconnects; ends 2 minutes after the last reading, however many attempts. |
 | Mac goes to sleep | Session stops. |
 | Bluetooth off or not allowed | Session ends with the reason in the menu. |
 
@@ -172,8 +176,9 @@ ask for Bluetooth permission again.
 
 ## Install
 
-Requirements: macOS 13 or later and Swift. Full Xcode works; so do the Command Line
-Tools (`xcode-select --install`). No admin password or Apple developer account is needed.
+Requirements: macOS 13 or later to run. Building needs Swift 5.10 or later: Xcode 15.3+
+(which needs macOS 13.5+) or its Command Line Tools (`xcode-select --install`). The
+installer checks the version. No admin password or Apple developer account is needed.
 
 From the repository or extracted source ZIP:
 
@@ -203,7 +208,15 @@ The key is stored in your login keychain (service `org.garmin-tracker.menubar`) 
 Apple's `/usr/bin/security` tool, so rebuilding the app does not trigger keychain prompts.
 It is passed on standard input, never as a command-line argument. It is sent only to
 `personal.connectapi.garmin.com`, and redirects are refused. From Terminal you can
-also run `GarminStats --set-key`, which prompts with hidden input.
+also run `GarminStats --set-key` (hidden input, up to 4,096 characters) or
+`GarminStats --delete-key`; a running app picks up the change at its next refresh and
+discards anything it was fetching with the old key.
+
+Trade-off: because the keychain item trusts `/usr/bin/security` rather than this ad-hoc
+signed app, any program running as you can read the key with that tool while your login
+keychain is unlocked, without a prompt. Restricting it to the app would mean a password
+prompt after every rebuild. If that matters to you, keep the key's Garmin access easy to
+revoke (create a new key in Garmin Connect to retire the old one).
 
 ## Customise
 
@@ -247,8 +260,11 @@ the installer chose that location.
 
 ```sh
 menubar/uninstall.sh            # app and login item
-menubar/uninstall.sh --forget   # also the saved key and preferences
+menubar/uninstall.sh --forget   # also the saved key, preferences and cached history
 ```
+
+It only removes an app bundle whose identifier is `org.garmin-tracker.menubar`, and
+reports an error if the keychain refuses to delete the key.
 
 ## Development
 
@@ -262,7 +278,8 @@ GARMIN_STATS_FIXTURE_DIR=/path/to/fixtures \
 
 `test.sh` adds the swift-testing framework path when only the Command Line Tools
 are installed. `GARMIN_STATS_FIXTURE_DIR` makes the app or `--print` read `daily.json`,
-`heart_rate.json` and `sleep.json` from a folder instead of the network or keychain.
+`heart_rate.json` and `sleep.json` from a folder instead of the network or keychain; in
+that mode the menu has no key items, so the real keychain is never changed.
 Keep fixtures synthetic. `--render-preview` draws the status item on light and dark
 backgrounds for icon, text, error, no-key and live-session states, plus light and dark
 `-chart-*.png` images of a synthetic live session chart and `-floating-*.png` images of the

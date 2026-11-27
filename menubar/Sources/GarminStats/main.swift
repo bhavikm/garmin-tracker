@@ -26,11 +26,25 @@ func saveKey(_ text: String) {
     if KeyStore().read() != previous { HistoryStore().delete() }
 }
 
+/// Reads a line without echo. Unlike `getpass` (which silently keeps only 128 characters),
+/// this accepts keys up to the supported length and rejects anything longer.
+func readHiddenKey() -> String {
+    let limit = 4096
+    var buffer = [CChar](repeating: 0, count: limit + 2)
+    guard readpassphrase("Garmin Personal API key (hidden): ", &buffer, buffer.count, RPP_REQUIRE_TTY) != nil
+    else { exit(1) }
+    let text = String(cString: buffer)
+    if text.utf8.count > limit {
+        fputs("Key not saved: it is longer than \(limit) characters.\n", stderr)
+        exit(1)
+    }
+    return text
+}
+
 if arguments.contains("--set-key") {
     if isatty(STDIN_FILENO) != 0 {
-        // getpass keeps the key off the screen and out of shell history.
-        guard let raw = getpass("Garmin Personal API key (hidden): ") else { exit(1) }
-        saveKey(String(cString: raw))
+        // Keeps the key off the screen and out of shell history.
+        saveKey(readHiddenKey())
     } else {
         saveKey(String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self))
     }
@@ -39,8 +53,11 @@ if arguments.contains("--set-key") {
 }
 
 if arguments.contains("--delete-key") {
-    KeyStore().delete()
     HistoryStore().delete()
+    guard KeyStore().delete() else {
+        fputs("The keychain refused to remove the key. Delete “Garmin Stats menu bar” in Keychain Access.\n", stderr)
+        exit(1)
+    }
     print("Removed the key and the cached past days.")
     exit(0)
 }

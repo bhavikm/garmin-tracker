@@ -10,7 +10,8 @@ enum PrintCommand {
             ? ProcessInfo.processInfo.environment["GARMIN_PERSONAL_API_KEY"] ?? KeyStore().read()
             : "fixture"
         let builder = AppController.builder(prefs)
-        let service = StatsService(transport: fixture ?? URLSessionTransport())
+        let gate = RateLimitGate()
+        let service = StatsService(transport: fixture ?? URLSessionTransport(), gate: gate)
         // `--day YYYY-MM-DD` checks a past day as it looked at the end of that day.
         var now = Date()
         let args = CommandLine.arguments
@@ -44,7 +45,8 @@ enum PrintCommand {
                 : HistoryStore(url: FileManager.default.temporaryDirectory
                     .appendingPathComponent("garmin-stats-fixture-history-\(UUID().uuidString).json"))
             defer { if fixture != nil { store.delete() } }
-            let history = HistoryService(store: store, transport: fixture ?? URLSessionTransport(), pause: fixture == nil ? .milliseconds(1500) : .zero)
+            let history = HistoryService(store: store, transport: fixture ?? URLSessionTransport(),
+                                         pause: fixture == nil ? .milliseconds(1500) : .zero, gate: gate)
             let due = HistoryService.due(await history.history(key: key), today: snapshot.day, now: Date(),
                                          timeZone: .current).count
             if due > 0 { fputs("Fetching \(due) past days…\n", stderr) }

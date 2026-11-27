@@ -2,7 +2,8 @@
 # Build Garmin Stats and install it for the current user.
 #   ./install.sh               install to /Applications (or ~/Applications), open at login, launch
 #   ./install.sh --no-login    skip the login item
-# Needs macOS 13+ and Swift (Xcode or `xcode-select --install`). No admin rights needed.
+# Runs on macOS 13+. Building needs Swift 5.10+ (Xcode 15.3+ or its Command Line Tools,
+# `xcode-select --install`). No admin rights needed.
 set -eu
 cd "$(dirname "$0")"
 
@@ -20,6 +21,15 @@ for arg in "$@"; do
 done
 
 command -v swift >/dev/null 2>&1 || { echo "Swift not found. Run: xcode-select --install" >&2; exit 1; }
+# Swift 5.10 or later (the package manifest also enforces this).
+SWIFT_VERSION="$(swift --version 2>/dev/null | sed -n 's/.*Swift version \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p' | head -1)"
+if [ -n "$SWIFT_VERSION" ]; then
+  set -- $SWIFT_VERSION
+  if [ "$1" -lt 5 ] || { [ "$1" -eq 5 ] && [ "$2" -lt 10 ]; }; then
+    echo "Swift $1.$2 is too old; Garmin Stats needs Swift 5.10+ (Xcode 15.3 or later)." >&2
+    exit 1
+  fi
+fi
 
 echo "Building…"
 swift build -c release --product GarminStats
@@ -57,11 +67,20 @@ PLIST
 # Ad-hoc signature for this Mac only; the app is built locally and never distributed.
 codesign --force --sign - "$STAGE/Garmin Stats.app"
 
+# Only bundles that really are Garmin Stats (checked by bundle identifier) are replaced.
+is_ours() {
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist" 2>/dev/null)" = "$LABEL" ]
+}
 mkdir -p "$DEST"
+if [ -e "$APP" ] && ! is_ours "$APP"; then
+  echo "$APP exists but is not Garmin Stats ($LABEL). Move it away and run this again." >&2
+  exit 1
+fi
 rm -rf "$APP"
 # Remove a copy left in the other location by an earlier install, when this user can.
 for OLD in "/Applications/Garmin Stats.app" "$HOME/Applications/Garmin Stats.app"; do
-  [ "$OLD" = "$APP" ] || rm -rf "$OLD" 2>/dev/null || echo "Note: could not remove $OLD" >&2
+  [ "$OLD" != "$APP" ] && [ -e "$OLD" ] && is_ours "$OLD" || continue
+  rm -rf "$OLD" 2>/dev/null || echo "Note: could not remove $OLD" >&2
 done
 mv "$STAGE/Garmin Stats.app" "$APP"
 echo "Installed $APP"

@@ -168,10 +168,43 @@ let t0 = Date(timeIntervalSince1970: 1_800_000_000)
     r.receive(HeartRateSample(bpm: 70, contact: true), at: t0.addingTimeInterval(1))
     r.lostConnection(at: t0.addingTimeInterval(10))
     r.found(name: "Watch", at: t0.addingTimeInterval(20))
-    r.tick(now: t0.addingTimeInterval(20 + 119))
+    r.tick(now: t0.addingTimeInterval(10 + 119))
     #expect(r.phase == .connecting)
-    r.tick(now: t0.addingTimeInterval(20 + 120))
+    r.tick(now: t0.addingTimeInterval(10 + 120))
     #expect(r.endReason == .signalLost)
+}
+
+@Test func repeatedReconnectAttemptsShareOneDeadline() {
+    var s = LiveHeartRateSession(start: t0, minutes: 30)
+    s.found(name: "Watch", at: t0)
+    s.receive(HeartRateSample(bpm: 70, contact: true), at: t0.addingTimeInterval(1))
+    // Connected but silent: stale after 15 s.
+    let changed = s.tick(now: t0.addingTimeInterval(16))
+    #expect(changed)
+    #expect(s.phase == .signalLost)
+    #expect(s.lostSince == t0.addingTimeInterval(1))
+    // Several failed attempts do not restart the two minutes.
+    for attempt in 0..<4 {
+        let at = t0.addingTimeInterval(20 + Double(attempt) * 25)
+        s.found(name: "Watch", at: at)
+        s.lostConnection(at: at.addingTimeInterval(10))
+    }
+    s.tick(now: t0.addingTimeInterval(1 + 119))
+    #expect(s.isActive)
+    s.tick(now: t0.addingTimeInterval(1 + 120))
+    #expect(s.endReason == .signalLost)
+
+    // Readings resuming clears the deadline.
+    var r = LiveHeartRateSession(start: t0, minutes: 30)
+    r.found(name: "Watch", at: t0)
+    r.receive(HeartRateSample(bpm: 70, contact: true), at: t0.addingTimeInterval(1))
+    r.tick(now: t0.addingTimeInterval(16))
+    r.receive(HeartRateSample(bpm: 72, contact: true), at: t0.addingTimeInterval(100))
+    #expect(r.lostSince == nil)
+    r.tick(now: t0.addingTimeInterval(200))
+    #expect(r.phase == .signalLost) // stale again, with a fresh deadline
+    r.tick(now: t0.addingTimeInterval(100 + 119))
+    #expect(r.isActive)
 }
 
 @Test func chartLabelsDoNotOverlap() {

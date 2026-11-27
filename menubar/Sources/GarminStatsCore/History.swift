@@ -187,7 +187,8 @@ public actor HistoryService {
     private let store: HistoryStore
     private let transport: HTTPTransport
     private let pause: Duration
-    private let clock: @Sendable () -> Date
+    private let gate: RateLimitGate
+    private let isKeyCurrent: @Sendable (String) -> Bool
     private var client: GarminClient?
     private var clientKey: String?
     /// Tag of the key the cached days belong to.
@@ -198,12 +199,16 @@ public actor HistoryService {
     private var runningGeneration: Int?
     public private(set) var retryAt: Date?
 
+    /// `isKeyCurrent` re-checks the saved key before anything is written, so a key removed or
+    /// replaced from another process (`--delete-key`, `--set-key`) mid-update is not written back.
     public init(store: HistoryStore = HistoryStore(), transport: HTTPTransport = URLSessionTransport(),
-                pause: Duration = .milliseconds(1500), clock: @escaping @Sendable () -> Date = { Date() }) {
+                pause: Duration = .milliseconds(1500), gate: RateLimitGate = RateLimitGate(),
+                isKeyCurrent: @escaping @Sendable (String) -> Bool = { _ in true }) {
         self.store = store
         self.transport = transport
         self.pause = pause
-        self.clock = clock
+        self.gate = gate
+        self.isKeyCurrent = isKeyCurrent
         (owner, days) = store.load()
     }
 
@@ -255,12 +260,14 @@ public actor HistoryService {
             owner = tag
             retryAt = nil
         }
-        if let retryAt, retryAt > now { return false }
         let started = generation
         runningGeneration = started
         defer { if runningGeneration == started { runningGeneration = nil } }
+        // Claimed before this suspension point, so a second update can't start meanwhile.
+        if await gate.remaining() != nil { return false }
+        guard generation == started else { return false }
         if clientKey != key {
-            client = GarminClient(key: key, transport: transport)
+            client = GarminClient(key: key, transport: transport, gate: gate)
             clientKey = key
         }
         guard let client else { return false }
@@ -279,10 +286,10 @@ public actor HistoryService {
                 changed = true
                 try await Task.sleep(for: pause)
                 guard generation == started else { return false }
-            } catch GarminError.rateLimited(let wait) {
+            } catch GarminError.rateLimited {
                 guard generation == started else { return false }
-                // Count the wait from when Garmin answered, not from when the update began.
-                retryAt = max(now, clock()).addingTimeInterval(wait)
+                // The shared gate holds the deadline, counted from when Garmin answered.
+                retryAt = await gate.deadline
                 break
             } catch {
                 break
@@ -294,6 +301,11 @@ public actor HistoryService {
             day.flatMap { previousDay($0, timeZone: timeZone) }
         }) {
             days = days.filter { $0.key >= oldest }
+        }
+        guard isKeyCurrent(key) else {
+            // The key was removed or replaced elsewhere while fetching: keep nothing.
+            reset()
+            return false
         }
         if changed { try? store.save(days, owner: owner) }
         return changed

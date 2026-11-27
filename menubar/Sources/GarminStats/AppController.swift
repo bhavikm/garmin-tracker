@@ -16,13 +16,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let fixture = FixtureTransport.fromEnvironment()
-    private lazy var service = StatsService(transport: fixture ?? URLSessionTransport())
+    /// One "slow down" deadline for every request made with the key.
+    private let gate = RateLimitGate()
+    private lazy var service = StatsService(transport: fixture ?? URLSessionTransport(), gate: gate)
     /// Past days for personal baselines; fixtures use a throwaway cache, never the real one.
     private lazy var history = HistoryService(
         store: fixture == nil ? HistoryStore()
             : HistoryStore(url: FileManager.default.temporaryDirectory
                 .appendingPathComponent("garmin-stats-fixture-history-\(ProcessInfo.processInfo.processIdentifier).json")),
-        transport: fixture ?? URLSessionTransport())
+        transport: fixture ?? URLSessionTransport(), gate: gate,
+        isKeyCurrent: { [usesKeychain = fixture == nil] key in !usesKeychain || KeyStore().stillHolds(key) })
     private var baselines: [StatKind: Baseline] = [:]
     private let keyStore = KeyStore()
     private var prefs = Preferences.load(AppController.defaults)
@@ -122,7 +125,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func tickLive() {
-        live?.tick(now: Date())
+        // Readings stopped on a connection that is still up: reconnect actively.
+        if live?.tick(now: Date()) == true, live?.phase == .signalLost { liveMonitor.reconnect() }
         finishLiveIfEnded()
     }
 
@@ -269,6 +273,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refresh(force: Bool = false) {
+        if keyChangedElsewhere() { return } // starts its own refresh
         guard !refreshing else {
             pendingRefresh = (pendingRefresh ?? false) || force
             return
@@ -297,10 +302,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task {
             let changed = await history.update(key: key, today: calendarDay(Date()))
             guard key == self.key else { return }
-            if let retry = await history.retryAt, retry > Date() {
-                await service.rateLimited(until: retry)
-                if !refreshing { state = await service.current() }
-            }
             if changed { await updateBaselines(key: key) }
             render()
         }
@@ -453,9 +454,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(action(prefs.dashboardURL == nil ? "Set dashboard address…" : "Change dashboard address…",
                             #selector(promptForDashboard)))
-        menu.addItem(action(key == nil ? "Add Garmin API key…" : "Replace Garmin API key…",
-                            #selector(promptForKey)))
-        if key != nil { menu.addItem(action("Remove Garmin API key", #selector(removeKey))) }
+        // Fixture mode never offers to change the real key in the keychain.
+        if fixture == nil {
+            menu.addItem(action(key == nil ? "Add Garmin API key…" : "Replace Garmin API key…",
+                                #selector(promptForKey)))
+            if key != nil { menu.addItem(action("Remove Garmin API key", #selector(removeKey))) }
+        }
         if Bundle.main.bundleIdentifier != nil {
             let login = action("Open at login", #selector(toggleLogin))
             login.state = LoginItem.isEnabled ? .on : .off
@@ -638,7 +642,44 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         savePreferences()
     }
 
+    /// Picks up a key replaced or removed from Terminal (`--set-key`, `--delete-key`) while the
+    /// app runs. An unreadable keychain is not treated as a change.
+    private func keyChangedElsewhere() -> Bool {
+        guard fixture == nil else { return false }
+        let saved: String?
+        switch keyStore.lookup() {
+        case .found(let value): saved = value
+        case .missing: saved = nil
+        case .unavailable: return false
+        }
+        guard saved != key else { return false }
+        useKey(saved)
+        return true
+    }
+
+    /// Switches to another key (or none): drops everything fetched with the old one, including
+    /// its history (it may be another account's) and its rate-limit pause.
+    private func useKey(_ newKey: String?) {
+        key = newKey
+        baselines = [:]
+        let builder = Self.builder(prefs)
+        Task {
+            await service.reset()
+            await history.reset()
+            await gate.reset()
+            baselines = [:]
+            if newKey == nil {
+                state = await service.refresh(key: nil, builder: builder)
+                render()
+            } else {
+                state = await service.current()
+                refresh(force: true)
+            }
+        }
+    }
+
     @objc private func promptForKey() {
+        guard fixture == nil else { return } // fixtures never touch the real keychain
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
         field.placeholderString = "Personal API key"
         let saved = ask(
@@ -657,26 +698,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             inform("That key wasn't saved. Check that it was pasted completely.")
             return
         }
-        key = keyStore.read()
-        Task {
-            await service.reset()
-            await history.reset() // the new key may belong to another account
-            baselines = [:]
-            state = await service.current()
-            refresh(force: true)
-        }
+        let stored = keyStore.read()
+        if stored != key { useKey(stored) }
     }
 
     @objc private func removeKey() {
-        keyStore.delete()
-        key = nil
-        let builder = Self.builder(prefs)
-        Task {
-            state = await service.refresh(key: nil, builder: builder)
-            await history.reset()
-            baselines = [:]
-            render()
+        guard fixture == nil else { return }
+        guard keyStore.delete() else {
+            inform("The key couldn't be removed from the keychain. Open Keychain Access and delete "
+                   + "“Garmin Stats menu bar”, or try again.")
+            return
         }
+        useKey(nil)
     }
 
     @objc private func toggleLogin() {

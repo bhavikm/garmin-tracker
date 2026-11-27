@@ -78,11 +78,15 @@ func withScratchDefaults(_ body: (UserDefaults) -> Void) {
     // Uses a throwaway service name so the real key is never touched.
     let store = KeyStore(service: "org.garmin-tracker.menubar.tests." + UUID().uuidString)
     defer { store.delete() }
-    #expect(store.read() == nil)
+    #expect(store.lookup() == .missing)
     try store.save("  test-key-1234567890  ")
     #expect(store.read() == "test-key-1234567890")
+    #expect(store.stillHolds("test-key-1234567890"))
     try store.save("test-key-replaced")
     #expect(store.read() == "test-key-replaced")
-    store.delete()
-    #expect(store.read() == nil)
+    #expect(!store.stillHolds("test-key-1234567890"))
+    #expect(store.delete())
+    #expect(store.lookup() == .missing)
+    #expect(!store.stillHolds("test-key-replaced"))
+    #expect(store.delete()) // already gone counts as removed
 }

@@ -125,8 +125,9 @@ let day = "2026-11-27"
         "calendarDate=2026-11-26": [.init(status: 200, body: "{}")],
         "dailyHeartRate?date=2026-11-26": [.init(status: 200, body: "{}")],
     ])
-    let service = StatsService(transport: fake)
     let start = ISO8601DateFormatter().date(from: "2026-11-27T00:00:00Z")!
+    let clock = TestClock(start)
+    let service = StatsService(transport: fake, gate: clock.gate())
     let b = builder()
     var state = await service.refresh(key: "secret-key", builder: b, now: start)
     #expect(state.snapshot?.reading(.steps).value == 100)
@@ -135,12 +136,16 @@ let day = "2026-11-27"
     #expect(state.snapshot?.reading(.steps).value == 200)
     #expect(state.snapshot?.reading(.sleepScore).value == 80) // cached
     #expect(fake.count("dailySleep") == 1)
+    clock.now = start.addingTimeInterval(1200)
     state = await service.refresh(key: "secret-key", builder: b, now: start.addingTimeInterval(1200))
     #expect(state.error == .rateLimited(retryAfter: 600))
+    #expect(state.retryAt == start.addingTimeInterval(1800))
     #expect(state.snapshot?.reading(.steps).value == 200) // last good value kept
     let requests = fake.requests.count
+    clock.now = start.addingTimeInterval(1500)
     state = await service.refresh(key: "secret-key", builder: b, now: start.addingTimeInterval(1500))
     #expect(fake.requests.count == requests) // still backing off
+    clock.now = start.addingTimeInterval(1900)
     state = await service.refresh(key: "secret-key", builder: b, now: start.addingTimeInterval(1900))
     #expect(state.error == nil)
     #expect(state.snapshot?.reading(.steps).value == 300)
@@ -243,8 +248,9 @@ let day = "2026-11-27"
         "usersummary": [.init(status: 503, body: "")],
         "dailyHeartRate": [.init(status: 429, body: "", headers: ["Retry-After": "300"])],
     ])
-    let now = Date()
-    let state = await StatsService(transport: fake).refresh(key: "secret-key", builder: builder(), now: now)
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let state = await StatsService(transport: fake, gate: TestClock(now).gate())
+        .refresh(key: "secret-key", builder: builder(), now: now)
     #expect(state.error == .rateLimited(retryAfter: 300))
     #expect(state.retryAt == now.addingTimeInterval(300))
 }
@@ -306,22 +312,78 @@ final class SlowTransport: HTTPTransport, @unchecked Sendable {
     #expect(state.snapshot?.reading(.steps).value == 99)
 }
 
+/// A settable clock for rate-limit deadlines.
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Date
+    init(_ start: Date) { value = start }
+    var now: Date {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+    func gate() -> RateLimitGate { RateLimitGate(clock: { [self] in now }) }
+}
+
+@Test func rateLimitGateKeepsTheLaterDeadline() async {
+    let clock = TestClock(Date(timeIntervalSince1970: 1_800_000_000))
+    let gate = clock.gate()
+    #expect(await gate.remaining() == nil)
+    await gate.limit(retryAfter: 600)
+    clock.now += 100
+    #expect(await gate.remaining() == 500)
+    await gate.limit(retryAfter: 60) // an earlier deadline never shortens the wait
+    #expect(await gate.remaining() == 500)
+    clock.now += 500
+    #expect(await gate.remaining() == nil)
+}
+
 @Test func rateLimitFromHistoryPausesRefreshes() async throws {
+    let clock = TestClock(ISO8601DateFormatter().date(from: "2026-11-27T01:00:00Z")!)
+    let gate = clock.gate()
     let fake = FakeTransport([
         tokenPath: [.init(status: 200, body: "tok")],
-        "usersummary": [.init(status: 200, body: #"{"totalSteps":10}"#)],
+        // Today and yesterday's fallback succeed; the history fetch then gets a 429.
+        "usersummary": [.init(status: 200, body: #"{"totalSteps":10}"#),
+                        .init(status: 200, body: #"{"totalSteps":10}"#),
+                        .init(status: 429, body: "", headers: ["Retry-After": "600"])],
         "dailyHeartRate": [.init(status: 200, body: "{}")],
-        "dailySleep": [.init(status: 204, body: "")],
+        "dailySleep": [.init(status: 200, body: #"{"sleepScores":{"overall":{"value":80}}}"#)],
+    ])
+    let service = StatsService(transport: fake, gate: gate)
+    let state = await service.refresh(key: "secret-key", builder: builder(), now: clock.now)
+    #expect(state.error == nil)
+    // The history fetch (same key, same gate) gets a 429 two minutes later.
+    clock.now += 120
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let history = HistoryService(store: HistoryStore(url: dir.appendingPathComponent("h.json")),
+                                 transport: fake, pause: .zero, gate: gate)
+    await history.update(key: "secret-key", today: "2026-11-27", now: clock.now, timeZone: melbourne)
+    #expect(await gate.deadline == clock.now.addingTimeInterval(600))
+    let sent = fake.requests.count
+    // Even a forced refresh sends nothing until the deadline, and shows when it ends.
+    clock.now += 60
+    let paused = await service.refresh(key: "secret-key", builder: builder(), now: clock.now, force: true)
+    #expect(fake.requests.count == sent)
+    #expect(paused.retryAt == clock.now.addingTimeInterval(540))
+    #expect(paused.snapshot?.reading(.steps).value == 10) // last good values kept
+}
+
+@Test func unscoredSleepIsRetriedSooner() async {
+    let fake = FakeTransport([
+        tokenPath: [.init(status: 200, body: "tok")],
+        "usersummary": [.init(status: 200, body: #"{"totalSteps":1}"#)],
+        "dailyHeartRate": [.init(status: 200, body: "{}")],
+        // A record exists but has no score yet.
+        "dailySleep": [.init(status: 200, body: #"{"sleepTimeSeconds":25000}"#)],
     ])
     let service = StatsService(transport: fake)
-    let now = Date()
-    _ = await service.refresh(key: "secret-key", builder: builder(), now: now)
-    let before = fake.count("usersummary")
-    await service.rateLimited(until: now.addingTimeInterval(600), now: now)
-    _ = await service.refresh(key: "secret-key", builder: builder(), now: now.addingTimeInterval(60))
-    #expect(fake.count("usersummary") == before)
-    #expect(await service.current().retryAt == now.addingTimeInterval(600))
-    // An earlier deadline never shortens the wait.
-    await service.rateLimited(until: now.addingTimeInterval(300), now: now)
-    #expect(await service.current().retryAt == now.addingTimeInterval(600))
+    let start = ISO8601DateFormatter().date(from: "2026-11-27T01:00:00Z")!
+    _ = await service.refresh(key: "secret-key", builder: builder(), now: start)
+    _ = await service.refresh(key: "secret-key", builder: builder(), now: start.addingTimeInterval(10 * 60))
+    #expect(fake.count("dailySleep") == 1)
+    _ = await service.refresh(key: "secret-key", builder: builder(), now: start.addingTimeInterval(16 * 60))
+    #expect(fake.count("dailySleep") == 2)
+    #expect(!StatsService.hasSleepScore(Data("{}".utf8)))
+    #expect(StatsService.hasSleepScore(Data(#"{"sleepScores":{"overall":{"value":0}}}"#.utf8)))
 }

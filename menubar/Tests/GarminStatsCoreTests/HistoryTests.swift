@@ -130,7 +130,7 @@ func history(today: String, _ values: [Int: Double], partial: Set<Int> = []) -> 
     // The 429 arrives two minutes into the backfill; the wait counts from then.
     let answered = now.addingTimeInterval(120)
     let other = HistoryService(store: HistoryStore(url: dir.appendingPathComponent("other.json")),
-                               transport: limited, pause: .zero, clock: { answered })
+                               transport: limited, pause: .zero, gate: RateLimitGate(clock: { answered }))
     await other.update(key: "secret-key", today: "2026-11-27", now: now, timeZone: melbourne)
     #expect(await other.history(key: "secret-key").count == 1)
     #expect(await other.retryAt == answered.addingTimeInterval(900))
@@ -196,6 +196,24 @@ func history(today: String, _ values: [Int: Double], partial: Set<Int> = []) -> 
     try await Task.sleep(for: .milliseconds(50))
     await service.reset()
     #expect(await running.value == false)
+    #expect(await service.history(key: "old-key-123").isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: store.url.path))
+}
+
+@Test func keyRemovedElsewhereDuringUpdateIsNotWrittenBack() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = HistoryStore(url: dir.appendingPathComponent("history.json"))
+    let fake = FakeTransport([
+        tokenPath: [.init(status: 200, body: "tok")],
+        "usersummary": [.init(status: 200, body: #"{"totalSteps":4321}"#)],
+        "dailySleep": [.init(status: 204, body: "")],
+    ])
+    // e.g. `GarminStats --delete-key` ran in Terminal while the app was fetching.
+    let service = HistoryService(store: store, transport: fake, pause: .zero, isKeyCurrent: { _ in false })
+    let now = ISO8601DateFormatter().date(from: "2026-11-27T01:00:00Z")!
+    let changed = await service.update(key: "old-key-123", today: "2026-11-27", now: now, timeZone: melbourne)
+    #expect(!changed)
     #expect(await service.history(key: "old-key-123").isEmpty)
     #expect(!FileManager.default.fileExists(atPath: store.url.path))
 }
