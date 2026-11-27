@@ -2,6 +2,9 @@
 
 Each installation belongs to one Garmin account. Use the official Personal API key from Garmin Connect. Rotate it before the expiry selected at creation. The application archives daily summaries, sleep, HRV, heart rate, SpO₂, complete daily activity lists and activity originals. Charts derive supported metrics from those responses. Summary stress and breathing values cannot establish intraday coverage. VO₂ and hourly charts stay empty if the API supplies no compatible data.
 
+To look around before using your own data, run the synthetic demo:
+`npm --prefix cloud_dashboard ci && npm --prefix cloud_dashboard run demo`.
+
 ## Local
 
 Use Python 3.12, Node 24+ and npm. From a clean checkout:

@@ -199,6 +199,10 @@ let day = "2026-11-27"
     let client = GarminClient(key: "fixture", transport: FixtureTransport(directory: dir))
     #expect(parseObject(try await client.read(.daily, day: day))?["totalSteps"] as? Int == 42)
     #expect(try await client.read(.sleep, day: day) == nil)
+    // A dated file wins for its day; other days fall back to the undated file.
+    try Data(#"{"totalSteps":7}"#.utf8).write(to: dir.appendingPathComponent("daily-2026-01-02.json"))
+    #expect(parseObject(try await client.read(.daily, day: "2026-01-02"))?["totalSteps"] as? Int == 7)
+    #expect(parseObject(try await client.read(.daily, day: "2026-01-03"))?["totalSteps"] as? Int == 42)
 }
 
 @Test func continuousMeasuresFallBackToYesterdayUntilTodayHasData() async {

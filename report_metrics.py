@@ -2,12 +2,42 @@
 
 import json
 import math
+import os
 import sqlite3
 import statistics
 from datetime import UTC, date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-TZ = ZoneInfo("Australia/Melbourne")
+PROJECT = Path(__file__).resolve().parent
+
+
+def configured_zone(project=PROJECT, environ=os.environ, localtime=Path("/etc/localtime")):
+    """Return the owner's calendar timezone.
+
+    Order: ``GARMIN_TIMEZONE`` in the environment, then ``data/personal/settings.env``, then
+    ``.env``, then the system timezone, then UTC. Calendar dates and report windows use it.
+    """
+    name = environ.get("GARMIN_TIMEZONE", "").strip()
+    for settings in (project / "data/personal/settings.env", project / ".env"):
+        if name or not settings.is_file():
+            continue
+        for line in settings.read_text().splitlines():
+            if line.startswith("GARMIN_TIMEZONE="):
+                name = line.split("=", 1)[1].strip().strip("\"'")
+                break
+    if not name:
+        try:
+            name = str(localtime.resolve()).split("zoneinfo/", 1)[1]
+        except (IndexError, OSError):
+            name = "UTC"
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo("UTC")
+
+
+TZ = configured_zone()
 METRICS = (
     "steps",
     "resting_hr_bpm",

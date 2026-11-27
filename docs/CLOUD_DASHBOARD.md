@@ -19,7 +19,7 @@ a queue-seeding tick finishes before acquisition begins on a later tick.
 The Worker verifies Cloudflare Access identity, issuer, audience and owner for HTTP
 requests. Blank access settings deny requests, preview routes are disabled, and R2
 stays private. Dashboard refresh reads archived data; it does not trigger collection.
-Local Codex reports independently refresh D1/R2 using read-only credentials and write
+Local reports independently refresh D1/R2 using read-only credentials and write
 only local evidence/reports. See [the analysis guide](../ANALYSIS_GUIDE.md).
 
 ## Verification

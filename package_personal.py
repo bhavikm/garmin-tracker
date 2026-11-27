@@ -28,6 +28,8 @@ FILES = [
     "cloud_dashboard/personal/garmin.js",
     "cloud_dashboard/personal/local-store.js",
     "cloud_dashboard/personal/local.js",
+    "cloud_dashboard/personal/local-server.js",
+    "cloud_dashboard/personal/demo.js",
     "cloud_dashboard/personal/local-daily.js",
     "cloud_dashboard/personal/metrics.json",
     "cloud_dashboard/personal/projection.js",
@@ -40,6 +42,7 @@ FILES = [
     "cloud_dashboard/personal/migrations/0001_archive.sql",
     "cloud_dashboard/tests/personal.test.js",
     "cloud_dashboard/tests/personal-runtime.mjs",
+    "cloud_dashboard/tests/demo.test.js",
     "menubar/Package.swift",
     "menubar/install.sh",
     "menubar/uninstall.sh",
@@ -63,9 +66,11 @@ FILES = [
     "menubar/Tests/GarminStatsCoreTests/LiveHeartRateTests.swift",
     "menubar/Tests/GarminStatsCoreTests/PreferencesTests.swift",
     "menubar/Tests/GarminStatsCoreTests/StatsTests.swift",
+    "menubar/fixtures/demo.mjs",
     "docs/MENU_BAR.md",
     "tests/test_personal_archive.py",
     "tests/test_personal_legacy.py",
+    "LICENSE",
 ]
 
 
@@ -73,7 +78,8 @@ def build(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     package = json.loads((ROOT / "cloud_dashboard/package.json").read_text())
     package["scripts"] = {
-        "test": "node --test tests/personal.test.js",
+        "test": "node --test tests/personal.test.js tests/demo.test.js",
+        "demo": "node personal/demo.js",
         "test:runtime": "node tests/personal-runtime.mjs",
         "check": "wrangler deploy --config personal/wrangler.json --dry-run",
         "deploy": "python3 ../setup_personal.py cloud",

@@ -42,7 +42,8 @@ Cloud collection runs independently of local report/transfer schedules.
 | `cloud_dashboard/personal/entry.js` | Hosted entrypoint and Durable Object RPC boundary; initializes timezone formatting at startup. |
 | `cloud_dashboard/personal/worker.js` | Portable scheduled handler and authenticated dashboard routes. |
 | `cloud_dashboard/personal/collector.js`, `garmin.js` | Collection queue, backfill, retry handling and official API downloads. |
-| `cloud_dashboard/personal/local.js`, `local-store.js`, `local-daily.js` | Node local server, SQLite/file adapters and local collection command. |
+| `cloud_dashboard/personal/local.js`, `local-server.js`, `local-store.js`, `local-daily.js` | Local CLI, loopback dashboard server, SQLite/file adapters and local collection command. |
+| `cloud_dashboard/personal/demo.js` | Synthetic demo: fake Garmin client, real collector, throwaway archive and local server. |
 | `cloud_dashboard/personal/projection.js`, `view.js`, `metrics.json` | Shared normalized views, metadata, coverage and freshness. |
 | `cloud_dashboard/personal/migrations/0001_archive.sql` | Portable archive schema used by SQLite and D1. |
 | `personal_transfer.py`, `personal_sync.py` | Verified backup/restore and incremental synchronization, preserving destination-only data. |

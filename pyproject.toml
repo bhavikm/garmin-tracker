@@ -1,7 +1,7 @@
 [project]
 name = "garmin-tracker"
-version = "0.1.0"
-description = "Private daily Garmin archive and SQLite analysis"
+version = "1.0.0"
+description = "Private Garmin Connect Personal API archive with a local or Cloudflare-hosted dashboard"
 requires-python = ">=3.12"
 dependencies = [
   "boto3>=1.40,<2",

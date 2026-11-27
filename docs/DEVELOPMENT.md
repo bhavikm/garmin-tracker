@@ -26,6 +26,22 @@ can install dependencies and collect data, so use it only when those effects are
 For a legacy cache preview, `uv run python -m migration.dashboard --cached` skips startup refresh
 and serves on loopback. See [the legacy dashboard guide](HISTORICAL_DASHBOARD.md).
 
+## Synthetic demo
+
+```sh
+npm --prefix cloud_dashboard run demo                 # build data/demo and serve it
+node cloud_dashboard/personal/demo.js build           # build only
+GARMIN_DEMO_DAYS=60 PORT=8800 npm --prefix cloud_dashboard run demo
+```
+
+`cloud_dashboard/personal/demo.js` runs the real collector against an in-process fake
+Garmin client that returns deterministic, invented responses (default 400 days, with a
+few missing nights and an unworn day), then serves the dashboard through the same
+loopback server as `local.js serve` (`local-server.js`). It writes only to `data/demo`
+(or `GARMIN_DEMO_DIR`) and refuses to replace a directory it didn't create.
+`menubar/fixtures/demo.mjs OUTPUT_DIR` writes matching menu bar fixtures for today and
+the previous 35 days.
+
 ## Command boundaries
 
 | Command | Local effects | External effects |
@@ -75,6 +91,8 @@ limited to `tests/`, excluding private dependency caches under `data/`.
 | --- | --- |
 | `tests/test_personal_archive.py`, `test_personal_legacy.py` | Portable archive transfer, sync, installer, reporting and legacy conversion. |
 | `cloud_dashboard/tests/personal.test.js`, `personal-runtime.mjs` | Collector/retry behavior, storage, projections, RPC scheduling and runtime I/O. |
+| `cloud_dashboard/tests/demo.test.js` | Synthetic demo builds through the real collector, projects to the dashboard and never replaces a non-demo directory. |
+| `tests/test_report_timezone.py` | Report timezone selection: environment, setup settings, `.env`, system zone, UTC. |
 | `tests/test_migration_archive.py` | FIT/ZIP preservation and checksum-verified recovery; collection commands fail before archive access. |
 | `tests/test_bulk_import.py` | Export units, partial coverage, ZIP validation, inferred HRV dates, precedence and explicit publication. |
 | `tests/test_migration_analysis.py` | Historical read-only refresh, recovery, report windows, baselines and freshness. |
@@ -84,6 +102,23 @@ limited to `tests/`, excluding private dependency caches under `data/`.
 
 For UI changes, check desktop and narrow layouts, controls, detail views, activities,
 reload and refresh failures. Keep account-data screenshots under ignored `data/`.
+
+### Screenshots
+
+README images in `docs/images/` come only from the synthetic demo. To regenerate the
+dashboard images (needs Chrome or Chromium; set `CHROME` if it isn't in the default
+macOS location):
+
+```sh
+PORT=8799 GARMIN_TIMEZONE=UTC npm --prefix cloud_dashboard run demo   # leave running
+node scripts/dashboard-screenshots.mjs http://127.0.0.1:8799 docs/images
+```
+
+Menu bar images: run `node menubar/fixtures/demo.mjs data/menubar-demo`, then
+`GARMIN_STATS_FIXTURE_DIR=data/menubar-demo menubar/.build/debug/GarminStats --render-preview
+data/menubar-preview/bar.png` for the status item, live chart and floating window.
+`menubar-menu.png` is a screen capture of the open menu with the app running on those
+fixtures. Crop it to the menu so no other menu bar items appear.
 For documentation changes, verify links and command names against source.
 
 Local tests, GitHub publication, cloud bootstrap/deployment and live scheduled execution
@@ -106,4 +141,5 @@ is needed. Preserve existing CLI paths and project-relative cache/static paths.
 Keep `.env`, tokens, exports, databases, reports and private screenshots out of Git.
 Before a requested commit, inspect the diff, stage source files explicitly, and
 review `git diff --cached` and `git diff --cached --check`. Deployment uses an explicit
-Garmin Cloudflare account/config; never modify PhotoStream resources or credentials.
+Garmin Cloudflare account/config; never modify other projects' resources or credentials
+that share the account.

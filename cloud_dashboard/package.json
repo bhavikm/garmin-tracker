@@ -6,7 +6,8 @@
     "test": "node --test tests/*.test.js",
     "check": "wrangler deploy --config personal/wrangler.json --dry-run --outdir ../data/personal-worker-build",
     "deploy": "python3 ../setup_personal.py cloud",
-    "test:runtime": "node tests/personal-runtime.mjs"
+    "test:runtime": "node tests/personal-runtime.mjs",
+    "demo": "node personal/demo.js"
   },
   "dependencies": {
     "jose": "6.2.13"

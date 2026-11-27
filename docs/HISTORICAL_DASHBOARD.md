@@ -2,7 +2,7 @@
 
 This guide covers the Python viewer for the frozen legacy archive. For the current
 local or hosted application, use [Personal API setup](PERSONAL_API.md). Both
-use the shared charts and insights; Codex reports stay local.
+use the shared charts and insights; generated reports stay local.
 
 From this project directory:
 
@@ -35,7 +35,7 @@ prove freshness, cloud success, or archive availability.
 
 - The dark overview starts with 10 health tiles and 3 activity tiles. Every tile
   shows yesterday's value, observed-day averages for the last 7 and 28 calendar
-  days, and a 7-day sparkline. The shared date is yesterday in Melbourne; missing
+  days, and a 7-day sparkline. The shared date is yesterday in the configured timezone; missing
   values do not fall back to an older day. Counts show how many days support each mean.
 - Select any tile to open its detailed chart below the complete tile grid. Close
   the chart to return to the compact overview. Activity tiles show recorded count,
@@ -79,7 +79,7 @@ distance/duration totals require all included activities to have that measuremen
 an incomplete set is not silently summed. Activity averages use observed days with
 explicit counts and do not imply a complete exercise history.
 
-Dashboard date navigation uses Australia/Melbourne. Sleep stays on Garmin's recorded
+Dashboard date navigation uses the configured timezone (`GARMIN_TIMEZONE`). Sleep stays on Garmin's recorded
 calendar date; displayed sleep times and hourly stress use recorded local clock time.
 Missing measurements stay missing, and a real zero remains zero. Detail charts exclude
 partial records by default, separately for each metric's source. A response collected

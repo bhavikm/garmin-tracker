@@ -56,12 +56,18 @@ enum PreviewCommand {
                   let png = rep.representation(using: .png, properties: [:]) else { return 1 }
             do { try png.write(to: URL(fileURLWithPath: path)) } catch { return 1 }
             print(path)
-            // Live chart with a synthetic 10-minute session, including a dropout.
+            // Live chart with a synthetic 10-minute session: warm-up, two efforts, cool-down
+            // and a 30-second signal dropout (drawn as a gap, never bridged).
             let chart = LiveChartView(frame: .zero)
             var points: [LivePoint] = []
             for second in stride(from: 0, to: 600, by: 1) where !(300..<330).contains(second) {
-                let bpm = 70 + Int(40 * sin(Double(second) / 120)) + (second % 7 == 0 ? 2 : 0)
-                points.append(LivePoint(at: now.addingTimeInterval(Double(second)), bpm: max(bpm, 62)))
+                let t = Double(second)
+                let warmUp = 45 * min(1, t / 150)
+                let efforts = 22 * exp(-pow((t - 220) / 45, 2)) + 26 * exp(-pow((t - 420) / 50, 2))
+                let coolDown = t > 480 ? -35 * (t - 480) / 120 : 0
+                let wobble = 2.5 * sin(t / 9) + 1.5 * sin(t / 23)
+                let bpm = Int((78 + warmUp + efforts + coolDown + wobble).rounded())
+                points.append(LivePoint(at: now.addingTimeInterval(t), bpm: bpm))
             }
             chart.points = points
             chart.start = now

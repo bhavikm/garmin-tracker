@@ -43,14 +43,14 @@
   let refreshing = false;
   let plotTips = [];
   let resizeTimer;
-  const number = new Intl.NumberFormat("en-AU");
-  const dateFormat = new Intl.DateTimeFormat("en-AU", {
+  const number = new Intl.NumberFormat(undefined);
+  const dateFormat = new Intl.DateTimeFormat(undefined, {
     day: "numeric",
     month: "short",
     year: "numeric",
     timeZone: "UTC",
   });
-  const shortDate = new Intl.DateTimeFormat("en-AU", {
+  const shortDate = new Intl.DateTimeFormat(undefined, {
     day: "numeric",
     month: "short",
     timeZone: "UTC",
@@ -126,7 +126,7 @@
     }
     const precision = Math.max(0, Math.min(3, Number(m?.decimals) || 0));
     return (
-      new Intl.NumberFormat("en-AU", {
+      new Intl.NumberFormat(undefined, {
         maximumFractionDigits: precision,
         minimumFractionDigits: precision,
       }).format(value) + (withUnit && unitText(m) ? ` ${unitText(m)}` : "")
@@ -668,7 +668,7 @@
               ),
             );
           const blanks = (parseDay(first).getUTCDay() + 6) % 7;
-          return `<section class="calendar-month"><h3>${escapeHTML(new Intl.DateTimeFormat("en-AU", { month: "long", year: "numeric", timeZone: "UTC" }).format(parseDay(first)))}</h3><div class="calendar-days">${weekdays.map((d) => `<span class="calendar-weekday">${d[0]}</span>`).join("")}${"<span></span>".repeat(blanks)}${dateSequence(
+          return `<section class="calendar-month"><h3>${escapeHTML(new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric", timeZone: "UTC" }).format(parseDay(first)))}</h3><div class="calendar-days">${weekdays.map((d) => `<span class="calendar-weekday">${d[0]}</span>`).join("")}${"<span></span>".repeat(blanks)}${dateSequence(
             first,
             last,
           )
@@ -883,7 +883,7 @@
     if (Math.abs(value) >= 10000) return `${(value / 1000).toFixed(0)}k`;
     if (Math.abs(value) >= 1000)
       return `${(value / 1000).toFixed(1).replace(/\.0$/, "")}k`;
-    return new Intl.NumberFormat("en-AU", {
+    return new Intl.NumberFormat(undefined, {
       maximumFractionDigits: Math.abs(value) < 10 ? 1 : 0,
     }).format(value);
   }
@@ -1296,7 +1296,7 @@
     const date = new Date(value);
     if (!Number.isFinite(date.getTime())) return String(value);
     try {
-      return new Intl.DateTimeFormat("en-AU", {
+      return new Intl.DateTimeFormat(undefined, {
         day: "numeric",
         month: "short",
         year: "numeric",

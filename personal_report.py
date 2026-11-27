@@ -8,10 +8,9 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from archive_io import encode, private_write
-from report_metrics import packet, read_db
+from report_metrics import configured_zone, packet, read_db
 
 PROJECT = Path(__file__).resolve().parent
 
@@ -162,19 +161,6 @@ def evidence(root, period, now, zone, metadata=None):
 
 
 if __name__ == "__main__":
-    # Only the timezone is needed by the offline reader.
-    zone_name = os.getenv("GARMIN_TIMEZONE")
-    for settings in [PROJECT / "data/personal/settings.env", PROJECT / ".env"]:
-        if zone_name or not settings.exists():
-            continue
-        zone_name = next(
-            (
-                line.split("=", 1)[1].strip().strip("\"'")
-                for line in settings.read_text().splitlines()
-                if line.startswith("GARMIN_TIMEZONE=")
-            ),
-            None,
-        )
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("period", choices=("daily", "weekly"))
     parser.add_argument(
@@ -182,7 +168,7 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     now = datetime.now(UTC)
-    zone = ZoneInfo(zone_name or "UTC")
+    zone = configured_zone()
     result = evidence(args.root, args.period, now, zone)
     dest = (
         args.root / "reports" / args.period / f"{result['target_end']}-{now:%Y%m%dT%H%M%S%fZ}.json"

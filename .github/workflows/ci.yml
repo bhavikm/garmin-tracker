@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: uv run pytest -q
+      - run: uv run ruff check *.py migration tests
+      - run: uv run ruff format --check *.py migration tests
+
+  node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: cloud_dashboard/package-lock.json
+      - run: npm --prefix cloud_dashboard ci
+      - run: node --check dashboard_static/app.js
+      - run: node --test tests/*.test.cjs
+      - run: npm --prefix cloud_dashboard test
+      - run: npm --prefix cloud_dashboard run test:runtime
+      - name: Build the hosted Worker without deploying
+        run: npm --prefix cloud_dashboard run check
+      - name: Demo builds from synthetic data
+        run: GARMIN_DEMO_DIR="$RUNNER_TEMP/demo" GARMIN_DEMO_DAYS=60 node cloud_dashboard/personal/demo.js build
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the shareable source ZIP
+        run: python3 package_personal.py "$RUNNER_TEMP/garmin-tracker.zip"
+      - name: ZIP contains no private files
+        run: |
+          python3 - "$RUNNER_TEMP/garmin-tracker.zip" <<'PY'
+          import re, sys, zipfile
+          names = zipfile.ZipFile(sys.argv[1]).namelist()
+          bad = [n for n in names if re.search(r"(^|/)(data/|\.env$|.*\.(sqlite|db|fit)$|.*local\.json$)", n)]
+          assert not bad, bad
+          print(len(names), "files, no private paths")
+          PY
+
+  menubar:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: menubar/test.sh

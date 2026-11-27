@@ -223,8 +223,9 @@ public actor GarminClient {
 }
 
 /// Development transport that serves `daily.json`, `heart_rate.json` and `sleep.json` from a
-/// folder (missing files are "no record"). Enabled with `GARMIN_STATS_FIXTURE_DIR`; it never
-/// touches the network or the saved key.
+/// folder (missing files are "no record"). A dated file such as `daily-2026-11-27.json` is
+/// preferred for that day, so history and baselines can vary. Enabled with
+/// `GARMIN_STATS_FIXTURE_DIR`; it never touches the network or the saved key.
 public final class FixtureTransport: HTTPTransport, @unchecked Sendable {
     public static let environmentKey = "GARMIN_STATS_FIXTURE_DIR"
     let directory: URL
@@ -249,8 +250,16 @@ public final class FixtureTransport: HTTPTransport, @unchecked Sendable {
             (data, HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
         }
         guard let file else { return reply(200, Data("fixture-token".utf8)) }
-        guard !file.isEmpty, let data = try? Data(contentsOf: directory.appendingPathComponent(file))
-        else { return reply(204, Data()) }
-        return reply(200, data)
+        guard !file.isEmpty else { return reply(204, Data()) }
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let day = query.first { $0.name == "calendarDate" || $0.name == "date" }?.value
+        let stem = String(file.dropLast(".json".count))
+        let candidates = (day.map { ["\(stem)-\($0).json"] } ?? []) + [file]
+        for name in candidates {
+            if let data = try? Data(contentsOf: directory.appendingPathComponent(name)) {
+                return reply(200, data)
+            }
+        }
+        return reply(204, Data())
     }
 }

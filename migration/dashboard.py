@@ -18,6 +18,7 @@ from migration.analysis import PROJECT, refresh
 from migration.dashboard_data import build_payload
 from migration.dashboard_detail import build_hourly, hourly_history
 from migration.storage import R2
+from report_metrics import TZ
 
 STATIC = PROJECT / "dashboard_static"
 ASSETS = {
@@ -145,7 +146,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif path == "/favicon.ico":
             self.respond(204, b"", "image/x-icon")
         elif path == "/api/health":
-            self.respond(200, {"status": "ok", "scope": "local", "timezone": "Australia/Melbourne"})
+            self.respond(200, {"status": "ok", "scope": "local", "timezone": str(TZ)})
         elif path == "/api/data":
             try:
                 self.respond(200, self.server.state.payload())

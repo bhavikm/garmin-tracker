@@ -272,13 +272,15 @@ reports an error if the keychain refuses to delete the key.
 menubar/test.sh                       # unit tests (synthetic data; one keychain round trip
                                       # under a throwaway service name)
 swift build --package-path menubar
-GARMIN_STATS_FIXTURE_DIR=/path/to/fixtures \
+node menubar/fixtures/demo.mjs data/menubar-demo   # synthetic fixtures for today
+GARMIN_STATS_FIXTURE_DIR=data/menubar-demo \
   menubar/.build/debug/GarminStats --render-preview /tmp/bar.png
 ```
 
 `test.sh` adds the swift-testing framework path when only the Command Line Tools
 are installed. `GARMIN_STATS_FIXTURE_DIR` makes the app or `--print` read `daily.json`,
-`heart_rate.json` and `sleep.json` from a folder instead of the network or keychain; in
+`heart_rate.json` and `sleep.json` from a folder instead of the network or keychain
+(a dated file such as `daily-2026-11-27.json` takes precedence for that day); in
 that mode the menu has no key items, so the real keychain is never changed.
 Keep fixtures synthetic. `--render-preview` draws the status item on light and dark
 backgrounds for icon, text, error, no-key and live-session states, plus light and dark
