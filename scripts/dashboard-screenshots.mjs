@@ -128,7 +128,7 @@ try {
   await click("#metric-grid > :nth-child(6)"); // Overnight HRV
   await click('#detail-controls [data-period="month"]');
   await evaluate("document.querySelector('#detail-panel').scrollIntoView()");
-  await shot("dashboard-metric-detail.png", "#detail-panel", 12);
+  await shot("dashboard-metric-detail.png", "#detail-panel", 12, "#detail-panel .trend-panel");
 
   await click('[data-tab="explore"]');
   await click('#explore-view [data-period="all"]');
@@ -139,9 +139,10 @@ try {
 
   await click('[data-tab="activities"]');
   await click('#activities-view [data-period="month"]');
+  // The activity log only: the demo's swims have no active time, so the swim panel is blank.
   await shot(
     "dashboard-activities.png",
-    "#activities-view",
+    "#activities-view > section:last-child",
     12,
     "#activities-view tbody tr:nth-child(6)",
   );

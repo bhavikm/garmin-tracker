@@ -105,7 +105,8 @@ reload and refresh failures. Keep account-data screenshots under ignored `data/`
 
 ### Screenshots
 
-README images in `docs/images/` come only from the synthetic demo. To regenerate the
+Images in `docs/images/` (used by the README, `docs/DASHBOARD.md` and
+`docs/MENU_BAR.md`) come only from the synthetic demo. To regenerate the
 dashboard images (needs Chrome or Chromium; set `CHROME` if it isn't in the default
 macOS location):
 
@@ -116,7 +117,8 @@ node scripts/dashboard-screenshots.mjs http://127.0.0.1:8799 docs/images
 
 Menu bar images: run `node menubar/fixtures/demo.mjs data/menubar-demo`, then
 `GARMIN_STATS_FIXTURE_DIR=data/menubar-demo menubar/.build/debug/GarminStats --render-preview
-data/menubar-preview/bar.png` for the status item, live chart and floating window.
+data/menubar-preview/bar.png` for the status item, the menu bar strip (`bar-bar-light.png`,
+used as `menubar-bar.png`), live chart and floating window.
 `menubar-menu.png` is a screen capture of the open menu with the app running on those
 fixtures. Crop it to the menu so no other menu bar items appear.
 For documentation changes, verify links and command names against source.

@@ -1,5 +1,45 @@
 # Garmin Tracker
 
+## Helping someone set up Garmin Tracker
+
+Work through these steps in order. Stop after each one and tell the person what happened.
+
+1. **Check requirements.** Node.js 24+ and Python 3.12, on macOS or Linux. For the menu
+   bar app: macOS 13+ and Swift 5.10+ (`xcode-select --install`). Say what is missing
+   and how to install it. Don't install system tools without asking.
+2. **Give them the setup command.** They need a Personal API key from
+   https://connect.garmin.com/app/settings/personalApiToken. Then they run one of these
+   in their own terminal window:
+   - **On this computer (most people):** `python3 setup_personal.py local --serve`.
+     It asks for the key at a hidden prompt and saves it in `data/personal/settings.env`
+     (ignored by Git). It then collects the last seven days and opens the dashboard.
+   - **In their own Cloudflare account:** `python3 setup_personal.py cloud`. This
+     walks them through browser sign-ins. See `docs/PERSONAL_API.md`.
+
+   **Keys stay out of the chat.** Never ask the person to paste a Garmin key,
+   Cloudflare token or password into the conversation. Never put one in a command,
+   file or environment variable yourself. Setup needs a real terminal for its hidden
+   prompt, so the person runs it, not you.
+3. **Schedule daily collection (local).** Once `data/personal/settings.env` exists you
+   can run `python3 setup_personal.py local --schedule` yourself; it doesn't ask for the
+   key again. Add `--schedule-time HH:MM` for a time other than 4:00 am.
+4. **Older history (if they want it).** Local setup collects only the last seven days.
+   Run `node cloud_dashboard/personal/local.js sync FROM TO` (YYYY-MM-DD, not in the
+   future) a few weeks at a time. If it stops with "Garmin requests paused", stop and
+   tell them. Unfinished days stay queued, and the next plain
+   `node cloud_dashboard/personal/local.js sync` or scheduled run carries on. Don't
+   repeat a range already collected; that fetches those days again.
+5. **Check it worked.** `node cloud_dashboard/personal/local.js status` shows what has
+   been collected.
+6. **Health reviews.** For reviews or questions about their data, follow
+   `ANALYSIS_GUIDE.md`. Use `python3 personal_report.py daily` or `weekly`, or
+   `local_analysis.py` for ad hoc analysis.
+
+Only if they ask: the demo uses made-up data and needs no key
+(`npm --prefix cloud_dashboard ci && npm --prefix cloud_dashboard run demo`, usually at
+http://127.0.0.1:8766). The menu bar app installs with `menubar/install.sh` and asks
+for the key in its own window.
+
 ## Deployment boundary
 
 - Collection and hosting use the owner's Garmin Cloudflare installation. Select its

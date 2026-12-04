@@ -17,6 +17,30 @@ It is installed separately from the archive and dashboard, and works with or wit
 For second-by-second heart rate, start a timed [live session](#live-heart-rate) from the watch's
 Bluetooth broadcast.
 
+## Screenshots
+
+All screenshots use made-up demo data.
+
+![Menu bar showing steps, heart rate, Body Battery and sleep score next to the system icons and clock](images/menubar-bar.png)
+
+The app's numbers in the menu bar, next to the clock.
+
+<img src="images/menubar-menu.png" alt="Menu listing today's stats with usual ranges and 7-day trends" width="60%">
+
+The menu shows every stat with your usual 28-day range and a 7-day trend.
+
+<img src="images/menubar-status.png" alt="Status item in light and dark menu bars: with icons, with text, an error marker, no key set, and live heart rate">
+
+The menu bar item with icons or text, in light and dark mode, including live sessions.
+
+<img src="images/menubar-live-window-light.png" alt="Floating live heart-rate window in light mode" width="45%"> <img src="images/menubar-live-window-dark.png" alt="Floating live heart-rate window in dark mode" width="45%">
+
+The floating live heart-rate window.
+
+<img src="images/menubar-live-chart.png" alt="Live session chart with a warm-up, two efforts, a signal gap and a cool-down">
+
+A live session chart. A gap means the signal dropped out.
+
 ## How it gets data
 
 The cloud collector stores today's summary only once, shortly after midnight, so the
@@ -283,7 +307,8 @@ are installed. `GARMIN_STATS_FIXTURE_DIR` makes the app or `--print` read `daily
 (a dated file such as `daily-2026-11-27.json` takes precedence for that day); in
 that mode the menu has no key items, so the real keychain is never changed.
 Keep fixtures synthetic. `--render-preview` draws the status item on light and dark
-backgrounds for icon, text, error, no-key and live-session states, plus light and dark
+backgrounds for icon, text, error, no-key and live-session states, a `-bar-*.png`
+menu bar strip at 2x beside system icons and the clock, plus light and dark
 `-chart-*.png` images of a synthetic live session chart and `-floating-*.png` images of the
 floating window (frosted and clear; a translucent fill stands in for the on-screen blur).
 

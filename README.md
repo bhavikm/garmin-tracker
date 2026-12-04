@@ -1,208 +1,213 @@
 # Garmin Tracker
 
-**Keep your own copy of your Garmin health data, and actually look at it.**
+**Keep your own copy of your Garmin health data, and let your AI agent help you
+understand it.**
 
-Garmin Tracker collects your daily Garmin Connect data through Garmin's official
-[Personal API](https://developer.garmin.com/gc-developer-program/personal/personal-api)
-into a private archive you control, on your laptop or in your own Cloudflare account.
-It includes a dashboard for trends and patterns, and an optional Mac menu bar app for
-today's numbers and live heart rate.
+Garmin Tracker saves your daily Garmin data on your own computer or in your own
+Cloudflare account. Your AI agent can then read your whole history, not just today's
+numbers. It can write you a weekly review, spot trends over months and answer questions
+about your own health, all from your own data. A dashboard lets you explore the data
+yourself, and an optional Mac menu bar app shows today's numbers and live heart rate.
 
-![Dashboard overview: daily snapshot tiles for steps, resting heart rate, stress, sleep, HRV, Body Battery and respiration, each with 7- and 28-day averages](docs/images/dashboard-overview.png)
+![Dashboard overview: tiles for steps, resting heart rate, stress, sleep, HRV, Body Battery and breathing, each with 7- and 28-day averages](docs/images/dashboard-overview.png)
 
-<sub>All screenshots use the built-in synthetic demo. No real health data is shown.</sub>
+## What it does
 
-## What you get
-
-| | |
-| --- | --- |
-| **A private archive** | Daily summaries, sleep, HRV, heart rate, SpO₂, activities and original activity files. Garmin's original responses are stored unchanged and checksummed. Missing values stay missing and are never shown as zero. |
-| **A dashboard** | Daily snapshot, metric history with personal comparisons, relationships between metrics, an activity log with pool-swim detail, and a coverage calendar showing what was actually recorded. Works on a phone too. |
-| **Two ways to run it** | Run it **locally** (SQLite and files, served on `127.0.0.1`) or **in your own Cloudflare account** (Workers, D1 and a private R2 bucket, with sign-in limited to your email). Both use the same archive format, and you can sync between them. |
-| **A Mac menu bar app** (optional) | Today's steps, heart rate, Body Battery and sleep score next to the clock, each compared with your usual range, plus timed live heart-rate sessions from your watch's Bluetooth broadcast. |
-| **Backups and reports** | Verified backup and restore, incremental local ↔ cloud sync, and offline daily/weekly evidence packets for writing health summaries. |
+- **Saves your data automatically.** It uses Garmin's official
+  [Personal API](https://developer.garmin.com/gc-developer-program/personal/personal-api)
+  to collect steps, sleep, heart rate, HRV, stress, Body Battery, activities and more.
+- **Keeps it where you choose.** Your computer or your own Cloudflare account. There's
+  no shared server.
+- **Shows it in a dashboard.** See trends over time, compare with your own past, find
+  links between metrics and browse your activities.
+- **Gives AI agents a reliable source for your health reviews.** Your history sits in
+  one place, in one format, so an agent can analyse it the same way every time
+  ([more below](#use-it-with-an-ai-agent)).
+- **Puts today's numbers in your Mac menu bar** (optional), plus live heart rate from
+  your watch.
 
 ## Quick start
 
-### 1. Try the demo (no Garmin account needed)
+**1. Create your Garmin key.** Go to
+[Garmin Connect → Settings → Personal API](https://connect.garmin.com/app/settings/personalApiToken),
+create a Personal API key and copy it.
 
-Needs [Node.js 24+](https://nodejs.org/).
+**2. Ask your agent to get things ready.** Paste this into your agent:
+
+```text
+Clone https://github.com/bhavikm/garmin-tracker and read AGENTS.md. Check I have
+what it needs, then give me the command to set it up with my own Garmin data.
+I'll run it myself, so don't ask me for my key.
+```
+
+**3. Run the setup command and paste in your key.** Run the command your agent gives
+you in your own terminal window. It's usually this:
+
+```sh
+python3 setup_personal.py local --serve
+```
+
+When it asks for your key, paste it in. Nothing appears on screen as you paste. The key
+is saved only on your computer, in `data/personal/settings.env`, and is never committed
+to Git. It stays out of the agent chat, so it isn't sent to the AI service or kept in
+your chat history. Setup then collects your last seven days and opens your dashboard.
+
+**4. Keep it up to date.** Ask your agent to collect new data every day. It runs
+`python3 setup_personal.py local --schedule`, which won't ask for your key again.
+
+**5. Add your older history (optional).** Setup collects only your last seven days. To
+go further back, ask your agent, for example: "Collect my Garmin data from 1 January
+this year." It fetches the extra days a few weeks at a time. If Garmin asks it to slow
+down, it stops and carries on later, keeping the days it already has. How far back you
+can go depends on what Garmin's Personal API provides.
+
+Want to look around first? Ask your agent to start the demo, which uses made-up data.
+
+## Use it with an AI agent
+
+Once your data is saved, you can ask your agent questions like these:
+
+- "Write my weekly health review."
+- "How has my sleep changed this month compared with last month?"
+- "Do I sleep better on days I exercise?"
+
+Or ask for a deep dive into your history:
+
+```text
+Do a deep dive into my Garmin history. Month by month, how have my sleep, resting
+heart rate, HRV, stress and activity changed? Compare my best and worst weeks, point
+out anything unusual, and tell me how sure you are given any missing days.
+```
+
+The agent reads your saved archive instead of logging in to Garmin or reading
+screenshots. Each time it gets the same data, in the same format, with gaps marked as
+gaps. [`ANALYSIS_GUIDE.md`](ANALYSIS_GUIDE.md) gives it the rules for reviews. It
+checks how recent the data is and how complete each metric is, and it never fills in
+missing days. Your agent finds these instructions in [`AGENTS.md`](AGENTS.md).
+
+**Get a weekly summary by email.** Agents such as Claude Code and Codex can run a task
+on a schedule. Ask yours, for example: "Every Sunday at 6 pm, write my weekly health
+review and email it to me." Your agent needs a way to send email, such as a Gmail
+connection. A schedule that runs on your computer needs the computer on and the agent
+app available at that time.
+
+## Dashboard
+
+<img src="docs/images/dashboard-metric-detail.png" alt="One month of overnight HRV, compared with the same dates last year" width="49%"> <img src="docs/images/dashboard-explore.png" alt="Scatter plot of sleep score against overnight HRV, and average steps by weekday" width="49%">
+
+![Activity log with distance, duration and average heart rate for each activity](docs/images/dashboard-activities.png)
+
+- **Trends** (top left): see any metric over a week, month or year, compared with your
+  own history.
+- **Explore** (top right): plot two metrics against each other and see weekday patterns.
+- **Activities** (bottom): every recorded run, ride, swim and walk.
+
+More in the [dashboard tour](docs/DASHBOARD.md).
+
+## Mac menu bar app
+
+![Mac menu bar showing steps 11,000, heart rate 50, Body Battery 27 and sleep score 70 next to the system icons and clock](docs/images/menubar-bar.png)
+
+An optional Mac app that keeps today's key numbers next to your clock, so you can check
+them without picking up your phone. By default it shows steps, recent heart rate, Body
+Battery and last night's sleep score. You choose which numbers appear.
+
+**Why have it?** The dashboard and your agent look back over weeks and months. The menu
+bar app is for right now: has my Body Battery recovered, am I close to my step goal, how
+did I sleep? It reads today's numbers straight from Garmin every 10 minutes (you can
+choose 5 to 60) and saves nothing. It works on its own, with or without the rest of
+Garmin Tracker.
+
+<img src="docs/images/menubar-menu.png" alt="Menu bar app menu listing today's stats with usual ranges and 7-day trends" width="49%"> <img src="docs/images/menubar-live-window-dark.png" alt="Floating window showing live heart rate of 128 bpm, zone 2, with a chart" width="49%">
+
+**Today at a glance** (left). Click the numbers to open the menu. It lists every stat
+with your usual range over the last 28 days and a 7-day trend, so you can see whether
+today is normal for you. You can also show resting heart rate, stress, intensity
+minutes, active calories, floors and distance. Each reading shows when your watch last
+synced, so you can tell an old number from a new one.
+
+**Live heart rate** (right). Normal readings are only as recent as your watch's last
+sync. For a second-by-second reading, turn on **Broadcast Heart Rate** on your watch and
+start a live session from the menu, for 15, 30, 60 or 120 minutes. Your Mac picks up
+the watch over Bluetooth and doesn't need your Garmin key. During a session you get:
+
+- your current heart rate in the menu bar, updated about once a second
+- a chart of the session with its average, lowest and highest heart rate
+- time in each heart-rate zone, once you enter your maximum heart rate
+- an optional floating window with your heart rate in large type. You can drag it
+  anywhere, keep it above other windows or behind them like a widget, or lock it in
+  place.
+
+Live readings are shown, never saved. Gaps in the signal show as gaps in the chart.
+It works with most recent Garmin watches and with Bluetooth chest straps. Turn off
+broadcasting afterwards, because it uses extra watch battery.
+[Menu bar guide](docs/MENU_BAR.md)
+
+## Other ways to run it
+
+You need [Node.js 24+](https://nodejs.org/). To use your own data, you also need
+Python 3.12 and a Mac or Linux computer.
+
+**Try the demo.** It uses made-up data and needs no account:
 
 ```sh
 npm --prefix cloud_dashboard ci
 npm --prefix cloud_dashboard run demo
 ```
 
-Open the printed address (normally http://127.0.0.1:8766). The demo builds a throwaway
-archive of 400 days of invented data under `data/demo/` by running the real collector
-against a fake Garmin server, then serves the real dashboard. It needs no network access
-or credentials.
+Then open the address it prints (usually http://127.0.0.1:8766).
 
-### 2. Run it on your own data
-
-Needs Python 3.12 and Node.js 24+.
-
-1. Create a Personal API key in
-   [Garmin Connect → Settings → Personal API](https://connect.garmin.com/app/settings/personalApiToken).
-2. From this folder, run:
-
-   ```sh
-   python3 setup_personal.py local --serve
-   ```
-
-   Setup asks for the key without showing it, collects the last seven days and opens the
-   dashboard. Add `--schedule` to collect every day at 4:00 am (macOS or Linux), or
-   `--schedule --schedule-time 06:30` for another time.
-
-### 3. Or host it in your own Cloudflare account
+**Host it in your own Cloudflare account.** Collection then keeps running when your
+computer is off, and your key is kept as a secret in your Cloudflare account. It's
+designed for Cloudflare's free plan. Storage beyond the free allowance is billed by
+Cloudflare. Setup walks you through each step.
+[Full cloud guide](docs/PERSONAL_API.md#cloudflare-free)
 
 ```sh
 python3 setup_personal.py cloud
 ```
 
-A guided setup walks you through Cloudflare sign-in, storage, private dashboard access
-and your Garmin key, then lets you choose how much history to collect (a week, 30, 90 or
-365 days, or from a date). Collection then runs every ten minutes in Cloudflare, with or
-without your computer. It is designed to fit Cloudflare's free plan; R2 storage beyond
-the monthly allowance is billed by Cloudflare.
-[Full cloud guide](docs/PERSONAL_API.md#cloudflare-free)
-
-### 4. Add the Mac menu bar app (optional)
+**Add the Mac menu bar app.** It needs macOS 13+ and Swift 5.10+ (from
+`xcode-select --install`). The app asks for your key and keeps it in the macOS
+keychain.
 
 ```sh
 menubar/install.sh
 ```
 
-Needs macOS 13+ and Swift 5.10+ (`xcode-select --install`). The app asks for your key and
-stores it in the macOS keychain. [Menu bar guide](docs/MENU_BAR.md)
-
-## A closer look
-
-### Dashboard
-
-<table>
-<tr>
-<td width="50%"><img src="docs/images/dashboard-metric-detail.png" alt="Metric detail for overnight HRV: a month of daily values, summary statistics and a comparison with the same dates last year"><br><b>Metric detail.</b> Any metric over a day, week, month, year or custom range, with weekday and source filters and a comparison against your own history.</td>
-<td width="50%"><img src="docs/images/dashboard-explore.png" alt="Explore view: scatter plot of sleep score against overnight HRV with a rank correlation, and average steps by weekday"><br><b>Explore.</b> Plot any two metrics against each other, on the same day or with a lag, and see weekday patterns. Correlations are labelled as associations, not causes.</td>
-</tr>
-<tr>
-<td><img src="docs/images/dashboard-activities.png" alt="Activities view: totals, pool-swimming medians and an activity log with distance, duration and average heart rate"><br><b>Activities.</b> Every recorded activity, with filters, totals and pool-swim SWOLF.</td>
-<td><img src="docs/images/dashboard-coverage.png" alt="Coverage calendar for sleep score, with one missing night and today's partial day marked"><br><b>Coverage.</b> A calendar of what was recorded, missing or only partial for each metric, so gaps are never mistaken for zeros.</td>
-</tr>
-<tr>
-<td><img src="docs/images/dashboard-day-detail.png" alt="Daily detail dialog listing every stored value for one date with its source"><br><b>Day detail.</b> Every stored value for a date, with its source and the watch's last sync.</td>
-<td><img src="docs/images/dashboard-mobile.png" alt="Dashboard overview on a phone-sized screen" width="60%"><br><b>Phone.</b> The same dashboard on a small screen.</td>
-</tr>
-</table>
-
-### Mac menu bar
-
-<table>
-<tr>
-<td width="55%"><img src="docs/images/menubar-menu.png" alt="Menu bar app menu listing today's stats with usual ranges and 7-day sparklines"></td>
-<td>
-<b>Today at a glance.</b> Choose which stats appear next to the clock. The menu shows
-all of them, each with your usual 28-day range and a 7-day trend. Readings are labelled
-with the time of the watch's last upload, so an old value isn't mistaken for a current one.
-<br><br>
-<img src="docs/images/menubar-status.png" alt="Status item variants in light and dark menu bars: icons, text labels, an error marker, no key set, and live heart rate">
-<br><sub>The status item with icons or text, in light and dark menu bars, including live-session states.</sub>
-</td>
-</tr>
-<tr>
-<td><img src="docs/images/menubar-live-window-dark.png" alt="Floating live heart-rate window showing 128 bpm, zone 2 and a session chart"></td>
-<td>
-<b>Live heart rate.</b> Start a timed session to read your watch's heart-rate
-broadcast over Bluetooth, second by second. You get a chart in the menu, a summary
-with time in each zone at the end, and an optional floating window you can move
-anywhere. Signal dropouts show as gaps, never as made-up values.
-<br><br>
-<img src="docs/images/menubar-live-chart.png" alt="Live session chart with warm-up, two efforts, a signal gap and cool-down">
-</td>
-</tr>
-</table>
-
 ## How it works
 
 ```mermaid
 flowchart LR
-    Garmin[Garmin Personal API] --> Collector
-    subgraph Your computer or your Cloudflare account
-      Collector[Collector] --> Archive[(Archive<br/>original responses + index)]
-      Archive --> Dashboard[Dashboard]
-      Archive --> Reports[Reports and backups]
-    end
-    Garmin --> MenuBar[Mac menu bar app<br/>live, read-only]
+    Garmin[Garmin] --> Collector --> Archive[(Your archive)]
+    Archive --> Dashboard
+    Archive --> Agent[AI agent reviews]
+    Garmin --> MenuBar[Mac menu bar app]
 ```
 
-- **Collection** works through a queue of (stream, date) jobs, most recent first. It
-  backs off when Garmin rate-limits, retries failures, and can fill in older history
-  gradually.
-- **The archive** stores each Garmin response unchanged, with a SHA-256 checksum, before
-  indexing it. Local mode uses SQLite and files; cloud mode uses D1 and R2 with the same
-  schema, so backups and syncs move between them.
-- **The dashboard** reads only stored data. Opening it never contacts Garmin.
-- **The menu bar app** reads today's values directly from Garmin with your keychain key
-  and never writes to the archive.
+The collector saves Garmin's responses unchanged in your archive. The dashboard and
+your agent read only that archive, so neither contacts Garmin. The menu bar app reads
+today's numbers straight from Garmin and saves nothing.
 
-More detail: [architecture](docs/ARCHITECTURE.md).
+## Privacy
 
-## Privacy and your data
+- Everything runs on your computer or in your own Cloudflare account. There's no
+  tracking.
+- Keys are typed at hidden prompts and kept out of the code. The Mac app keeps its key
+  in the macOS keychain.
+- The hosted dashboard only lets your email address sign in.
 
-- Everything runs on your machine or in your own cloud account. There is no shared
-  server, account or telemetry.
-- Keys are entered at hidden prompts and stored in ignored local files or the macOS
-  keychain, never in the repository.
-- The hosted dashboard requires a Cloudflare Access sign-in restricted to your email,
-  and the R2 bucket stays private.
-- Health data, keys and databases live under the ignored `data/` folder.
-  `package_personal.py` builds a source-only ZIP from an explicit file list, so private
-  files can't slip into a copy you share.
+## Learn more
 
-## Requirements
-
-| Part | Needs |
-| --- | --- |
-| Demo | Node.js 24+ |
-| Local archive and dashboard | Python 3.12, Node.js 24+, macOS or Linux (Windows can run the CLI by hand) |
-| Cloudflare hosting | The above, plus a Cloudflare account (the free plan works) |
-| Menu bar app | macOS 13+, Swift 5.10+ (Xcode 15.3+ or the Command Line Tools) |
-| Data | A Garmin Connect account with a Personal API key |
-
-## Documentation
-
-| Guide | What it covers |
-| --- | --- |
-| [Personal API setup](docs/PERSONAL_API.md) | Local and cloud installation, scheduling, sync, backup and restore. |
-| [Mac menu bar app](docs/MENU_BAR.md) | Install, key storage, stat choices, live heart rate and troubleshooting. |
-| [Cloud dashboard](docs/CLOUD_DASHBOARD.md) | The hosted collector, private access and deployment checks. |
-| [Architecture](docs/ARCHITECTURE.md) | Components, data flow, storage and source map. |
-| [Development](docs/DEVELOPMENT.md) | Environment, what each command touches, tests and screenshots. |
-| [Analysis guide](ANALYSIS_GUIDE.md) | Rules for daily and weekly reports: freshness, coverage and interpretation. |
-| [Legacy archive tools](docs/LEGACY_ARCHIVE.md) | Optional importers for older exports and archives (`migration/`). |
-| [Historical viewer](docs/HISTORICAL_DASHBOARD.md) | Optional local viewer for historical recovery comparisons. |
-
-## Development
-
-```sh
-uv sync --frozen
-npm --prefix cloud_dashboard ci
-uv run pytest -q
-uv run ruff check *.py migration tests
-npm --prefix cloud_dashboard test
-npm --prefix cloud_dashboard run test:runtime
-node --test tests/*.test.cjs
-menubar/test.sh   # macOS only
-```
-
-All tests use synthetic data. Passing tests show the code works; they don't show that a
-live deployment is collecting. Check that separately. See the
-[development guide](docs/DEVELOPMENT.md) for what each command touches and how to
-regenerate the screenshots, and [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull
-request. Report security issues privately as described in [SECURITY.md](SECURITY.md).
+- [Setup guide](docs/PERSONAL_API.md): local and cloud setup, schedules, sync and backups
+- [Dashboard tour](docs/DASHBOARD.md): every dashboard view
+- [Mac menu bar app](docs/MENU_BAR.md): install, settings and live heart rate
+- [Health reviews](ANALYSIS_GUIDE.md): rules agents follow for daily and weekly reviews
+- [How it's built](docs/ARCHITECTURE.md) and [development](docs/DEVELOPMENT.md)
+- [Contributing](CONTRIBUTING.md) and [security](SECURITY.md)
 
 ## License
 
-[MIT](LICENSE). Garmin Tracker is an independent project. It is not affiliated with,
+[MIT](LICENSE). Garmin Tracker is an independent project. It isn't affiliated with,
 endorsed by or supported by Garmin. Garmin, Garmin Connect and Body Battery are
 trademarks of Garmin Ltd. or its subsidiaries. Nothing here is medical advice.

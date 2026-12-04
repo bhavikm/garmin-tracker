@@ -56,6 +56,53 @@ enum PreviewCommand {
                   let png = rep.representation(using: .png, properties: [:]) else { return 1 }
             do { try png.write(to: URL(fileURLWithPath: path)) } catch { return 1 }
             print(path)
+            // Docs image: the status item in a menu bar strip beside a few system items and
+            // the clock, at 2x so it stays sharp on high-resolution screens.
+            for (suffix, background, ink) in [("light", NSColor(white: 0.93, alpha: 1), NSColor.black),
+                                              ("dark", NSColor(white: 0.17, alpha: 1), NSColor.white)] {
+                let tint = { (image: NSImage) in
+                    NSImage(size: image.size, flipped: false) { rect in
+                        image.draw(in: rect)
+                        ink.set()
+                        rect.fill(using: .sourceAtop)
+                        return true
+                    }
+                }
+                let system = ["battery.75percent", "wifi", "magnifyingglass", "switch.2"].compactMap {
+                    NSImage(systemSymbolName: $0, accessibilityDescription: nil)?
+                        .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
+                }
+                let clock = DateFormatter()
+                clock.dateFormat = "EEE d MMM  h:mm a"
+                let time = NSAttributedString(string: clock.string(from: now), attributes: [
+                    .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: ink])
+                let items = [tint(variants[0])] + system.map(tint)
+                let barHeight: CGFloat = 24, margin: CGFloat = 16, gap: CGFloat = 16
+                let width = margin * 2 + items.map(\.size.width).reduce(0, +)
+                    + gap * CGFloat(items.count) + ceil(time.size().width)
+                guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width * 2),
+                                                 pixelsHigh: Int(barHeight * 2), bitsPerSample: 8,
+                                                 samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                                 colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+                else { return 1 }
+                rep.size = NSSize(width: width, height: barHeight)
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+                background.setFill()
+                NSRect(x: 0, y: 0, width: width, height: barHeight).fill()
+                var x = margin
+                for item in items {
+                    item.draw(in: NSRect(x: x, y: (barHeight - item.size.height) / 2,
+                                         width: item.size.width, height: item.size.height))
+                    x += item.size.width + gap
+                }
+                time.draw(at: NSPoint(x: x, y: (barHeight - time.size().height) / 2))
+                NSGraphicsContext.restoreGraphicsState()
+                guard let data = rep.representation(using: .png, properties: [:]) else { return 1 }
+                let output = path.replacingOccurrences(of: ".png", with: "-bar-\(suffix).png")
+                try? data.write(to: URL(fileURLWithPath: output))
+                print(output)
+            }
             // Live chart with a synthetic 10-minute session: warm-up, two efforts, cool-down
             // and a 30-second signal dropout (drawn as a gap, never bridged).
             let chart = LiveChartView(frame: .zero)
