@@ -10,6 +10,16 @@ from setup_personal import ROOT
 FILES = [
     "archive_io.py",
     "report_metrics.py",
+    "research_context.py",
+    "research_memory.py",
+    "docs/RESEARCH.md",
+    "ANALYSIS_GUIDE.md",
+    "pyproject.toml",
+    "uv.lock",
+    "dashboard_static/research.js",
+    "dashboard_static/research-ui.js",
+    "cloud_dashboard/personal/research.js",
+    "cloud_dashboard/tests/research.test.js",
     "weekly_charts.py",
     "personal_report.py",
     "local_analysis.py",
@@ -80,7 +90,7 @@ def build(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     package = json.loads((ROOT / "cloud_dashboard/package.json").read_text())
     package["scripts"] = {
-        "test": "node --test tests/personal.test.js tests/demo.test.js",
+        "test": "node --test tests/personal.test.js tests/demo.test.js tests/research.test.js",
         "demo": "node personal/demo.js",
         "test:runtime": "node tests/personal-runtime.mjs",
         "check": "wrangler deploy --config personal/wrangler.json --dry-run",
@@ -92,7 +102,7 @@ def build(path):
         out.writestr("cloud_dashboard/package.json", json.dumps(package, indent=2) + "\n")
         out.writestr(
             ".gitignore",
-            "data/\n.env*\n*.sqlite*\n*.db\n*.fit\n*.zip\nnode_modules/\n.build/\n.wrangler/\n.dev.vars*\nwrangler.*.local.json\n__pycache__/\n.pytest_cache/\n",
+            "data/\n.env*\n*.sqlite*\n*.db\n*.ics\n*.fit\n*.zip\nnode_modules/\n.build/\n.wrangler/\n.dev.vars*\nwrangler.*.local.json\n__pycache__/\n.pytest_cache/\n",
         )
         out.write(ROOT / "docs/PERSONAL_API.md", "README.md")
     print(path)

@@ -34,6 +34,10 @@ Work through these steps in order. Stop after each one and tell the person what 
 6. **Health reviews.** For reviews or questions about their data, follow
    `ANALYSIS_GUIDE.md`. Use `python3 personal_report.py daily` or `weekly`, or
    `local_analysis.py` for ad hoc analysis.
+   For a personal review or a follow-up on earlier findings, consult the archive’s
+   agent notebook as described in `ANALYSIS_GUIDE.md`. Update it when new evidence
+   changes a conclusion or the owner shares relevant context for future reviews.
+   Keep all notebook records under ignored `data/reports/`.
 
 Only if they ask: the demo uses made-up data and needs no key
 (`npm --prefix cloud_dashboard ci && npm --prefix cloud_dashboard run demo`, usually at

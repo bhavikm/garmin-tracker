@@ -6,6 +6,8 @@ const assets = new Set([
   "/app.js",
   "/summary.js",
   "/insights.js",
+  "/research.js",
+  "/research-ui.js",
   "/style.css",
 ]);
 const keySets = new Map();

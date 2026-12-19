@@ -179,3 +179,9 @@ npm --prefix cloud_dashboard run test:runtime
 ```
 
 The runtime smoke uses synthetic data in workerd with D1 and R2. Verify live scheduled collection independently. The legacy full-account export and collector checkpoint use different storage formats. Retain those originals and verified recovery bundles after migration.
+
+## Local research
+
+Open Research to compare similar days and check recurring patterns. See
+[the research guide](RESEARCH.md) for experiments, weekly follow-up,
+Microsoft 365 and weather. The local research folder is separate from transfers.

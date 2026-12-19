@@ -25,3 +25,6 @@ cloud_dashboard/personal/wrangler.*.local.json
 cloud_dashboard/personal/.dev.vars*
 *.local.md
 CLAUDE.local.md
+
+# Local calendar exports may include private work details.
+*.ics

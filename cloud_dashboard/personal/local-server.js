@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { researchRequest } from "./research.js";
 import { serve } from "./worker.js";
 
 const project = fileURLToPath(new URL("../../", import.meta.url));
@@ -35,6 +36,10 @@ export async function serveLocal(env, requestedPort, label = "Dashboard") {
       ) {
         res.writeHead(403);
         res.end();
+        return;
+      }
+      if (req.url === "/api/research" && env.researchRoot) {
+        await researchRequest(req, res, env.researchRoot, env.GARMIN_TIMEZONE);
         return;
       }
       if (!["HEAD", "GET"].includes(req.method)) {

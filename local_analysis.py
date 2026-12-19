@@ -4,8 +4,9 @@ import argparse
 import json
 import logging
 import os
+import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -14,9 +15,48 @@ from personal_report import evidence as personal_evidence
 from personal_report import read_model
 from personal_sync import load_credentials, sync_archive
 from report_metrics import configured_zone
+from research_memory import directory_for, load, recall, update_week
 from weekly_charts import write_charts
 
 PROJECT = Path(__file__).resolve().parent
+
+
+def add_research(archive, zone, now, evidence):
+    """Save local weekly findings separately so future checks have a fixed starting point."""
+    end = min(evidence["target_end"], (now.astimezone(zone).date() - timedelta(days=1)).isoformat())
+    directory = directory_for(archive, zone)
+    try:
+        evidence["agent_memory"] = recall(load(directory), end)
+    except (KeyError, TypeError, ValueError, OSError):
+        evidence["warnings"].append("Notebook unavailable. Preserve it and check its format.")
+        return
+    try:
+        result = json.loads(
+            subprocess.check_output(
+                [
+                    "node",
+                    str(PROJECT / "cloud_dashboard/personal/research.js"),
+                    str(archive),
+                    str(zone),
+                    end,
+                ],
+                stderr=subprocess.DEVNULL,
+                timeout=60,
+            )
+        )
+        if Path(result["directory"]).resolve() != directory.resolve():
+            raise ValueError("Invalid research directory")
+        report = result["report"]
+        if report["end"] != end:
+            raise ValueError("Unexpected research date")
+        snapshot = directory / f"{end}.json"
+        private_write(snapshot, (encode(report) + "\n").encode())
+        evidence["research"] = report
+        evidence["agent_memory"] = update_week(directory, report, snapshot)
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        evidence["warnings"].append(
+            "Research unavailable. Check Node 24+, local files and archive timezone."
+        )
 
 
 def main():
@@ -78,6 +118,8 @@ def main():
             evidence = personal_evidence(
                 archive, args.command, now, zone, metadata, include_sunday=args.include_sunday
             )
+            if args.command == "weekly":
+                add_research(archive, zone, now, evidence)
             path = (
                 PROJECT
                 / "data/reports"

@@ -7,16 +7,19 @@ import { dirname, join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-export async function localStore(root) {
-  await mkdir(root, { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(join(root, "archive.sqlite"));
-  db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;");
-  db.exec(
-    await readFile(
-      new URL("./migrations/0001_archive.sql", import.meta.url),
-      "utf8",
-    ),
-  );
+export async function localStore(root, { readOnly = false } = {}) {
+  if (!readOnly) await mkdir(root, { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(join(root, "archive.sqlite"), { readOnly });
+  db.exec("PRAGMA busy_timeout=5000");
+  if (!readOnly) {
+    db.exec("PRAGMA journal_mode=WAL;");
+    db.exec(
+      await readFile(
+        new URL("./migrations/0001_archive.sql", import.meta.url),
+        "utf8",
+      ),
+    );
+  }
   function prepare(sql, args = []) {
     return {
       bind: (...values) => prepare(sql, values),

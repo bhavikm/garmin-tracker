@@ -2095,3 +2095,180 @@ dialog::backdrop {
     font-size: 19px;
   }
 }
+
+/* Personal research */
+.tabs {
+  overflow-x: auto;
+}
+.tab {
+  white-space: nowrap;
+}
+.research-stack {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.research-stack .panel {
+  padding: 20px;
+}
+.research-stack h3 {
+  font-size: 16px;
+}
+.research-stack p,
+.research-stack small {
+  color: var(--muted);
+  line-height: 1.6;
+  font-size: 12px;
+}
+.research-stack p {
+  margin-top: 8px;
+}
+.research-stack summary {
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 12px;
+  margin-top: 12px;
+}
+.research-stack details[open] {
+  padding-bottom: 8px;
+}
+.research-fields,
+.research-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin: 16px 0 8px;
+}
+.research-fields input {
+  background: #12171e;
+  border-radius: 5px;
+  border: 1px solid #354052;
+  height: 31px;
+  padding: 0 8px;
+  margin: 0;
+}
+.research-fields label,
+.research-fields input,
+.research-fields select {
+  font-size: 12px;
+}
+.research-fields label {
+  min-width: 0;
+}
+.research-scroll {
+  overflow-x: auto;
+  margin: 12px 0;
+}
+.research-scroll table {
+  min-width: 100%;
+  font-size: 12px;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.research-scroll :is(td, th) {
+  text-align: right;
+  white-space: nowrap;
+  padding: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.research-scroll :is(td, th):first-child {
+  text-align: left;
+}
+#match-results tbody tr:first-child {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.research-status,
+.research-trial strong {
+  color: var(--accent);
+}
+.research-trial {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+}
+.research-trial h3 {
+  margin-top: 6px;
+  font-size: 14px;
+}
+.research-summary div {
+  flex: 1 1 150px;
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.research-summary strong {
+  font-size: 18px;
+  color: var(--ink);
+}
+@media (max-width: 540px) {
+  .tabs {
+    gap: 14px;
+  }
+  .research-stack .panel {
+    padding: 14px;
+  }
+  .research-fields label {
+    flex: 1 1 125px;
+  }
+  .research-stack .research-scroll table {
+    min-width: max-content;
+  }
+}
+.research-stack .research-lead {
+  color: var(--ink);
+  font-size: 14px;
+}
+.research-summary {
+  border-left: 2px solid var(--accent);
+  padding-left: 14px;
+}
+@media (max-width: 540px) {
+  #research-view .section-toolbar {
+    display: grid;
+    gap: 4px;
+  }
+  .research-summary div {
+    flex: 1 1 75px;
+    font-size: 11px;
+  }
+  .research-summary small {
+    font-size: 10px;
+  }
+}
+#agent-count,
+.agent-entry summary span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+#agent-count {
+  align-self: center;
+  margin-top: 18px;
+}
+.agent-entry {
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.agent-entry > summary {
+  font-size: 14px;
+  font-weight: 550;
+  margin: 0;
+  padding: 14px 0;
+}
+.agent-entry summary span {
+  display: inline-block;
+  margin-left: 6px;
+}
+.agent-entry small {
+  display: block;
+  margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-entry p {
+  color: var(--ink);
+  max-width: 85ch;
+}

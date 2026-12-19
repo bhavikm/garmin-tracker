@@ -7,7 +7,7 @@
 //
 // Every value is invented. Use this mode for screenshots and trying the dashboard.
 import { existsSync } from "node:fs";
-import { rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { calendarDay, offsetDay } from "./garmin.js";
@@ -190,7 +190,7 @@ export async function buildDemo(root, { days = 400, zone, now = new Date() } = {
   const store = await localStore(root);
   await writeFile(join(root, MARKER), "Synthetic Garmin Tracker demo archive. Safe to delete.\n");
   const today = calendarDay(now, zone);
-  const env = { ...store, LOCAL: true, GARMIN_TIMEZONE: zone };
+  const env = { ...store, LOCAL: true, SYNTHETIC: true, GARMIN_TIMEZONE: zone };
   for (let i = days - 1; i >= 0; i--) await seed(env.DB, offsetDay(today, -i), today);
   const options = { client: demoClient(today, days, now), storeFile: localFile, checkFile: localVerify };
   let completed = 0;
@@ -203,6 +203,18 @@ export async function buildDemo(root, { days = 400, zone, now = new Date() } = {
   }
   const pending = await stmt(env.DB, "SELECT count(*) AS n FROM jobs WHERE done=0").first();
   if (pending.n) throw new Error(pending.n + " demo jobs did not finish");
+  const context = { timezone: zone, days: {} };
+  for (let i = 1; i < days; i++) {
+    const day = offsetDay(today, -i);
+    const r = random("demo-context:" + day);
+    context.days[day] = {
+      busy_minutes: [0, 6].includes(new Date(day).getUTCDay()) ? 0 : Math.round(8 * r()) * 30,
+      high_c: round(18 + 8 * Math.cos(i / 58) + r() * 8, 1),
+      rain_mm: r() < 0.6 ? 0 : round(18 * r(), 1),
+    };
+  }
+  await mkdir(join(root, "research"), { mode: 0o700 });
+  await writeFile(join(root, "research/context.json"), JSON.stringify(context), { mode: 0o600 });
   return { env, store, completed, today };
 }
 
@@ -214,7 +226,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const { env, store, completed } = await buildDemo(root, { days, zone });
     console.log(`Synthetic demo archive: ${days} days, ${completed} responses in ${root}`);
     try {
-      if (process.argv[2] !== "build") await serveLocal(env, process.env.PORT, "Demo dashboard");
+      if (process.argv[2] !== "build") await serveLocal({ ...env, researchRoot: root }, process.env.PORT, "Demo dashboard");
     } finally {
       store.close();
     }

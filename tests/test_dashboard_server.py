@@ -60,7 +60,14 @@ def test_html_assets_resolve_with_browser_mime_types(server):
     status, _, html = request(server, "GET", "/")
     assert status == 200
     assets = re.findall(rb'(?:src|href)="([^\"]+\.(?:js|css))"', html)
-    assert len(assets) == 4
+    assert assets == [
+        b"/style.css",
+        b"/summary.js",
+        b"/insights.js",
+        b"/research.js",
+        b"/research-ui.js",
+        b"/app.js",
+    ]
     for asset in assets:
         path = asset.decode()
         status, headers, _ = request(server, "GET", path)

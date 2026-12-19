@@ -1,4 +1,5 @@
 import { collectionStatus } from "./view.js";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { garminClient, calendarDay, offsetDay, validDay } from "./garmin.js";
@@ -24,6 +25,23 @@ const zone =
   Intl.DateTimeFormat().resolvedOptions().timeZone;
 const [command, from, to] = process.argv.slice(2);
 async function main() {
+  if (command === "serve-mirror") {
+    if (!from || to) throw Error("Use serve-mirror PATH_TO_PULLED_ARCHIVE");
+    const mirror = resolve(from);
+    const receipt = JSON.parse(await readFile(resolve(mirror, "sync-status.json"), "utf8"));
+    if (!receipt.timezone) throw Error("Missing mirror timezone");
+    calendarDay(new Date(), receipt.timezone);
+    const store = await localStore(mirror, { readOnly: true });
+    try {
+      await serveLocal(
+        { DB: store.DB, LOCAL: true, GARMIN_TIMEZONE: receipt.timezone, researchRoot: mirror },
+        process.env.PORT,
+      );
+    } finally {
+      store.close();
+    }
+    return;
+  }
   const store = await localStore(root);
   const env = {
     ...store,
@@ -80,9 +98,9 @@ async function main() {
         }),
       );
     } else if (command === "serve") {
-      await serveLocal(env, process.env.PORT);
+      await serveLocal({ ...env, researchRoot: root }, process.env.PORT);
     } else
-      throw new Error("Use sync [YYYY-MM-DD [YYYY-MM-DD]], serve or status");
+      throw new Error("Use sync [YYYY-MM-DD [YYYY-MM-DD]], serve, serve-mirror PATH or status");
   } finally {
     store.close();
   }

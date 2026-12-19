@@ -26,6 +26,8 @@ ASSETS = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/summary.js": ("summary.js", "text/javascript; charset=utf-8"),
+    "/research.js": ("research.js", "text/javascript; charset=utf-8"),
+    "/research-ui.js": ("research-ui.js", "text/javascript; charset=utf-8"),
     "/insights.js": ("insights.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }

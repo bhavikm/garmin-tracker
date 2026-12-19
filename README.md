@@ -76,7 +76,10 @@ walks.
 
 ![Activity log with distance, duration and average heart rate for each activity](docs/images/dashboard-activities.png)
 
-See the [dashboard tour](docs/DASHBOARD.md) for the other views.
+Open **Research** to find similar days or weeks and see which patterns repeat
+in later months. The local dashboard also supports randomised experiments,
+weekly hypothesis tracking and optional Outlook and weather imports.
+See the [research guide](docs/RESEARCH.md) and [dashboard tour](docs/DASHBOARD.md).
 
 ## Garmin Tracker menu bar app
 

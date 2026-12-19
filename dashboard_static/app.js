@@ -244,7 +244,7 @@
       source: ["all", "api", "export"],
       bucket: ["day", "week", "month"],
       chart: ["line", "bar"],
-      tab: ["overview", "explore", "activities", "coverage"],
+      tab: ["overview", "explore", "activities", "coverage", "research"],
       comparison: ["previous", "year", "seasonal"],
       changesComparison: ["previous", "year", "seasonal"],
       sleepReference: ["7", "7.5", "8"],
@@ -320,11 +320,11 @@
       .forEach((el) =>
         el.setAttribute("aria-pressed", String(el.dataset.tab === state.tab)),
       );
-    ["overview", "explore", "activities", "coverage"].forEach((tab) => {
+    ["overview", "explore", "activities", "coverage", "research"].forEach((tab) => {
       $(`${tab}-view`).hidden = state.tab !== tab;
     });
     const controlsHost = $(`${state.tab}-controls`);
-    if ($("detail-controls").parentElement !== controlsHost)
+    if (controlsHost && $("detail-controls").parentElement !== controlsHost)
       controlsHost.append($("detail-controls"));
     $("detail-panel").hidden = !detailOpen;
     for (const [id, key] of Object.entries({
@@ -386,6 +386,7 @@
     if (state.tab === "explore") renderExplore(rows);
     if (state.tab === "activities") renderActivities();
     if (state.tab === "coverage") renderCoverage(rows);
+    if (state.tab === "research") window.ResearchUI.show(archive, escapeHTML);
     bindPlotTooltips();
   }
   function summaryCard(label, value, note, primary = false, unit = "") {
@@ -1323,7 +1324,9 @@
   function renderFreshness() {
     const fresh = archive.freshness || {};
     const cloud = archive.delivery?.mode === "cloud";
-    $("privacy-label").textContent = cloud ? "Private" : "Local";
+    $("privacy-label").textContent = archive.synthetic
+      ? "Synthetic demo"
+      : cloud ? "Private" : "Local";
     const failed = Array.isArray(fresh.collection_failures)
       ? fresh.collection_failures.length
       : fresh.collection_failures || 0;
@@ -1852,6 +1855,7 @@
     window.addEventListener("scroll", hideTooltip, { passive: true });
   }
   loadPreferences();
+  if (["#research", "#agent-notebook"].includes(location.hash)) state.tab = "research";
   bindEvents();
   loadData();
 })();
