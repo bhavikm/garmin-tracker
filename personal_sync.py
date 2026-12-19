@@ -30,6 +30,11 @@ def object_path(root, key):
 
 
 def statements(delta):
+    for (owner,) in delta.execute("SELECT quote(value) FROM settings WHERE key='owner_sha256'"):
+        yield (
+            f"INSERT INTO settings VALUES('owner_sha256',{owner}) "
+            "ON CONFLICT(key) DO UPDATE SET value=NULL WHERE value<>excluded.value;"
+        )
     # Quote values with SQLite itself. Input strings may contain quotes or line breaks.
     for key, sha, size in delta.execute(
         "SELECT quote(object),quote(sha256),quote(bytes) FROM originals"
@@ -67,6 +72,7 @@ def validate_config(config):
         raise ValueError(
             "Specify an installation config with explicit account, DB and ARCHIVE bindings"
         )
+    return cfg
 
 
 def sync_objects(direction, config, work):
@@ -128,8 +134,43 @@ def sync_objects(direction, config, work):
             pass
 
 
+def archive_owner(index, root, config=None, staging=None):
+    """Check pre-upgrade archives against a small sample of verified daily originals."""
+    pinned = index.execute("SELECT value FROM settings WHERE key='owner_sha256'").fetchone()
+    if pinned:
+        return pinned[0]
+    candidates = index.execute(
+        "SELECT o.object,o.sha256,o.bytes FROM samples s JOIN originals o USING(object) "
+        "WHERE s.kind='daily' AND o.bytes>4 ORDER BY s.key DESC LIMIT 7"
+    ).fetchall()
+    # A content-addressed copy already on disk avoids another bucket read.
+    missing = [row for row in candidates if not object_path(root, row[0]).is_file()]
+    if config and missing:
+        staging.mkdir(mode=0o700)
+        with closing(sqlite3.connect(staging / "archive.sqlite")) as db:
+            db.executescript(SCHEMA.read_text())
+            db.executemany("INSERT OR IGNORE INTO originals VALUES (?,?,?)", missing)
+            db.commit()
+        sync_objects("get", config, staging)
+    damaged = False
+    for key, sha, size in candidates:
+        path = object_path(root, key)
+        if config and not path.is_file():
+            path = object_path(staging, key)
+        if not path.is_file() or path.stat().st_size != size or digest(path) != sha:
+            damaged = True
+            continue
+        raw = json.loads(path.read_bytes())
+        profile = raw.get("userProfileId") if isinstance(raw, dict) else None
+        if re.fullmatch("[0-9]+", str(profile)):
+            return hashlib.sha256(f"garmin-profile:{profile}".encode()).hexdigest()
+    if damaged:
+        raise ValueError("Missing or damaged profile summary. Check the archive before syncing.")
+    return None
+
+
 def sync_archive(direction, root, config):
-    validate_config(config)
+    cfg = validate_config(config)
     pushing = direction == "push"
     if pushing and not (root / "archive.sqlite").is_file():
         raise ValueError("Local source archive does not exist")
@@ -161,6 +202,23 @@ def sync_archive(direction, root, config):
             "WHERE s.sha256!=d.sha256 OR s.bytes!=d.bytes LIMIT 1"
         ).fetchone():
             raise ValueError("Conflicting original in destination")
+        local_owner = archive_owner(connect(local_snapshot), root)
+        cloud = connect(cloud_path)
+        pinned = cloud.execute("SELECT value FROM settings WHERE key='owner_sha256'").fetchone()
+        cloud_owner = pinned[0] if pinned else None
+        if local_owner and not cloud_owner:
+            cloud_owner = archive_owner(cloud, root, config, work / "profile")
+        if local_owner and cloud_owner and local_owner != cloud_owner:
+            raise ValueError(
+                "Garmin account mismatch. Select archives belonging to the same owner."
+            )
+        owner = local_owner if pushing else cloud_owner
+        if owner:
+            delta.execute(
+                "INSERT INTO settings SELECT 'owner_sha256',? WHERE NOT EXISTS "
+                "(SELECT 1 FROM dst.settings WHERE key='owner_sha256')",
+                (owner,),
+            )
         delta.executescript("""
             INSERT INTO originals SELECT * FROM src.originals EXCEPT SELECT * FROM dst.originals;
             INSERT INTO revisions SELECT * FROM src.revisions EXCEPT SELECT * FROM dst.revisions;
@@ -202,7 +260,7 @@ def sync_archive(direction, root, config):
                     except FileExistsError:
                         if digest(target) != sha:
                             raise ValueError("Local original conflicts with download") from None
-        if any(counts.values()):
+        if any(counts.values()) or delta.execute("SELECT 1 FROM settings").fetchone():
             if pushing:
                 sql = work / "merge.sql"
                 with sql.open("w") as f:
@@ -214,8 +272,8 @@ def sync_archive(direction, root, config):
                     for statement in statements(delta):
                         local.execute(statement)
         if not pushing:
-            cloud = connect(cloud_path)
             receipt = {
+                "timezone": cfg.get("vars", {}).get("GARMIN_TIMEZONE"),
                 "checked_r2_at": datetime.now(UTC).isoformat(),
                 "collection_failures": [
                     {"kind": kind, "error": error}

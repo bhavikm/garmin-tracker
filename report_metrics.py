@@ -12,14 +12,20 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 PROJECT = Path(__file__).resolve().parent
 
 
-def configured_zone(project=PROJECT, environ=os.environ, localtime=Path("/etc/localtime")):
+def configured_zone(
+    project=PROJECT, environ=os.environ, localtime=Path("/etc/localtime"), *, root=None
+):
     """Return the owner's calendar timezone.
 
     Order: ``GARMIN_TIMEZONE`` in the environment, then ``data/personal/settings.env``, then
     ``.env``, then the system timezone, then UTC. Calendar dates and report windows use it.
     """
     name = environ.get("GARMIN_TIMEZONE", "").strip()
-    for settings in (project / "data/personal/settings.env", project / ".env"):
+    archive = root or project / "data/personal"
+    receipt = archive / "sync-status.json"
+    if not name and receipt.is_file() and not (archive / "settings.env").exists():
+        name = json.loads(receipt.read_text()).get("timezone")
+    for settings in (archive / "settings.env", project / ".env"):
         if name or not settings.is_file():
             continue
         for line in settings.read_text().splitlines():
@@ -74,11 +80,12 @@ def number(value, minimum=0, maximum=None):
     return value
 
 
-def bounds(period, today):
+def bounds(period, today, *, include_sunday=False):
     if period == "daily":
         end = today - timedelta(days=1)
         return end, end
-    end = today - timedelta(days=today.weekday() + 1)
+    days_back = 0 if include_sunday and today.weekday() == 6 else today.weekday() + 1
+    end = today - timedelta(days=days_back)
     return end - timedelta(days=6), end
 
 
@@ -121,9 +128,9 @@ def daily_rows(db, start, end, zone=TZ):
         sleep_respiration = number(respiration.get("avgSleepRespirationValue"), minimum=1)
         sleep_respiration_source = "respiration"
         if sleep_respiration is None:
-            sleep_respiration = number(
-                dto.get("averageRespiration", dto.get("averageRespirationValue")), minimum=1
-            )
+            sleep_respiration = number(dto.get("averageRespirationValue"), minimum=1)
+            if sleep_respiration is None:
+                sleep_respiration = number(dto.get("averageRespiration"), minimum=1)
             sleep_respiration_source = "sleep"
         row = {
             "day": day,
@@ -189,8 +196,8 @@ def stats(rows, key):
     }
 
 
-def packet(db, metadata, period, now, zone=TZ):
-    start, end = bounds(period, now.astimezone(zone).date())
+def packet(db, metadata, period, now, zone=TZ, *, include_sunday=False):
+    start, end = bounds(period, now.astimezone(zone).date(), include_sunday=include_sunday)
     # Baseline never includes the target day/week or an arbitrary distant sample.
     baseline_start, baseline_end = start - timedelta(days=28), start - timedelta(days=1)
     target = daily_rows(db, start, end, zone)

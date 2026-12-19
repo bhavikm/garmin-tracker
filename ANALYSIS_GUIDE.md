@@ -63,12 +63,28 @@ and `.md` extension. Reports and evidence remain in ignored `data/reports/`. Do 
 commit health records, print `.env`, expose secrets, or publish reports externally.
 These automations are allowed to create local reports and present them in this chat.
 
+For weekly reports, insert the returned `chart_markdown` on its own line just below
+the opening summary. Keep the adjacent SVG with the report. It shows steps, detailed
+sleep duration and sleep score by day. A starred number is partial and has no bar.
+A dash means no reading. The medians and counts exclude partial readings and the
+prior median appears only when the comparison meets the thresholds below.
+
+For an authorized weekly email, read the returned `email_chart_file` and insert its
+HTML fragment intact into the HTML body after the opening summary. Keep the written
+takeaways and coverage notes. The bars use inline styling and plain text values.
+Do not attach files or link to local files, external chart services or hosted images.
+
 ## Dates and freshness
 
 - Use calendar dates in the owner's configured timezone (`GARMIN_TIMEZONE`, falling back
   to setup settings, then the system timezone), including daylight saving.
 - Daily means yesterday only. Older dates provide context, not substitute target data.
-- Weekly means the previous completed Monday–Sunday week, even when run later in the week.
+- Weekly defaults to the previous completed Monday–Sunday week. For a Sunday evening
+  review, use `local_analysis.py weekly --include-sunday` with the installation flags.
+  This covers Monday through today on Sunday, or the same week if delayed until Monday.
+  Include Sunday's available readings separately while partial, with their sync time.
+  If Sunday is missing, say so and keep the same dates. Use only completed observations
+  for comparisons.
 - The comparison window is the 28 calendar days immediately before the target period.
   Always show the actual observation count. A missing day is not zero.
 - The source collection time, R2 retrieval time, and watch upload time are different.

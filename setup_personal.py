@@ -2,6 +2,7 @@
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import plistlib
@@ -14,7 +15,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -37,7 +38,25 @@ def install_deps():
         or int(subprocess.check_output([NODE, "-p", "process.versions.node.split('.')[0]"])) < 24
     ):
         raise SystemExit("Install Node.js 24 or newer, then rerun setup.")
+    fingerprint = hashlib.sha256()
+    for name in ("package.json", "package-lock.json"):
+        fingerprint.update((APP / name).read_bytes())
+    fingerprint.update(
+        subprocess.check_output(
+            [NODE, "-p", "process.platform+process.arch+process.versions.modules"]
+        )
+    )
+    modules = APP / "node_modules"
+    marker = modules / ".garmin-deps"
+    if (
+        marker.is_file()
+        and marker.read_text() == fingerprint.hexdigest()
+        and WRANGLER.is_file()
+        and (modules / "jose/dist/webapi/index.js").is_file()
+    ):
+        return
     run(["npm", "--prefix", str(APP), "ci", "--no-audit", "--no-fund"])
+    marker.write_text(fingerprint.hexdigest())
 
 
 def template(zone):
@@ -141,6 +160,26 @@ def personal_key():
     return value
 
 
+def has_saved_data():
+    import sqlite3
+    from contextlib import closing
+
+    root = Path(os.environ.get("GARMIN_PERSONAL_DIR") or ROOT / "data/personal")
+    try:
+        with closing(
+            sqlite3.connect(
+                (ROOT / root / "archive.sqlite").resolve().as_uri() + "?mode=ro", uri=True
+            )
+        ) as db:
+            return bool(
+                db.execute(
+                    "SELECT 1 FROM samples WHERE kind NOT IN ('file','file_download','legacy_archive') LIMIT 1"
+                ).fetchone()
+            )
+    except sqlite3.Error:
+        return False
+
+
 def local(args, zone):
     config = ROOT / "data/personal/settings.env"
     if not config.exists() or args.rotate_key:
@@ -148,9 +187,26 @@ def local(args, zone):
         with tempfile.NamedTemporaryFile("w", dir=config.parent, delete=False) as f:
             f.write(f"GARMIN_PERSONAL_API_KEY={personal_key()}\nGARMIN_TIMEZONE={zone}\n")
         os.replace(f.name, config)
+    elif args.timezone:
+        lines = [
+            line
+            for line in config.read_text().splitlines()
+            if not line.startswith("GARMIN_TIMEZONE=")
+        ]
+        with tempfile.NamedTemporaryFile("w", dir=config.parent, delete=False) as f:
+            f.write("\n".join([*lines, f"GARMIN_TIMEZONE={zone}", ""]))
+        os.replace(f.name, config)
     if args.schedule:
         schedule(args.schedule_time or DEFAULT_SCHEDULE_TIME)
-    run([NODE, str(LOCAL), "daily-sync" if args.schedule else "sync"])
+    try:
+        run([NODE, str(LOCAL), "daily-sync" if args.schedule else "sync"])
+    except subprocess.CalledProcessError:
+        if not args.serve or not has_saved_data():
+            raise
+        print(
+            "Collection incomplete. Serving saved data only. Check the archive status before relying on it.",
+            file=sys.stderr,
+        )
     if args.serve:
         run([NODE, str(LOCAL), "serve"])
     else:
@@ -276,15 +332,20 @@ def check_private_dashboard(url, issuer):
     )
 
 
-def wait_for_collection(dest, env):
+def wait_for_collection(dest, env, since):
     print(
         "Waiting for the first archived response (one job every ten minutes). "
         "Ctrl-C ends this check and leaves cloud collection scheduled.",
         flush=True,
     )
     sql = (
-        "SELECT EXISTS(SELECT 1 FROM samples) AS collected, "
-        "(SELECT error FROM jobs WHERE error IS NOT NULL LIMIT 1) AS error"
+        "SELECT EXISTS(SELECT 1 FROM samples WHERE kind IN "
+        "('daily','sleep','hrv','heart_rate','activities','spo2') "
+        f"AND julianday(fetched)>=julianday('{since}')) AS collected, "
+        "(SELECT value FROM settings WHERE key='last_failure_at' "
+        f"AND julianday(value)>=julianday('{since}')) AS error, "
+        "(SELECT value FROM settings WHERE key='last_idle_at' "
+        f"AND julianday(value)>=julianday('{since}')) AS idle"
     )
     for attempt in range(31):
         result = run(
@@ -305,14 +366,20 @@ def wait_for_collection(dest, env):
             text=True,
         )
         status = json.loads(result.stdout)[0]["results"][0]
-        if status["collected"]:
-            print("Verified that the cloud archive contains collected data.")
-            return
         if status["error"]:
             raise SystemExit(
                 "The collector recorded a failed job. Check the Worker logs and "
                 "Garmin key. Use --rotate-key to replace the key."
             )
+        if status["collected"]:
+            print("Verified a new cloud collection since deployment.")
+            return
+        if status.get("idle"):
+            print(
+                "Verified that the cloud schedule ran with an empty queue. "
+                "No new Garmin request was due, so the key remains unverified."
+            )
+            return
         if attempt < 30:
             time.sleep(60)
     raise SystemExit(
@@ -391,6 +458,8 @@ def configure_access(account, name, owner, guided=False):
 
 
 def cloud(args, zone):
+    if args.collector_only and (args.owner or args.issuer or args.audience):
+        raise SystemExit("--collector-only cannot be combined with viewer settings.")
     guided = not args.account_id
     if guided:
         if not sys.stdin.isatty():
@@ -444,6 +513,11 @@ def cloud(args, zone):
                 "https://one.dash.cloudflare.com/" + args.account_id,
             )
             input("Press Enter when enrollment is complete. ")
+    # Preserve the owner's existing Access policy for an explicit return to viewer mode.
+    if args.collector_only:
+        settings["COLLECTOR_ONLY"] = "1"
+    else:
+        settings.pop("COLLECTOR_ONLY", None)
     if args.issuer or args.audience:
         if not (args.issuer and args.audience and args.owner):
             raise SystemExit("Supply --issuer, --audience and --owner together.")
@@ -542,10 +616,11 @@ def cloud(args, zone):
             secrets.write_text(json.dumps({"GARMIN_PERSONAL_API_KEY": personal_key()}))
             command.extend(["--secrets-file", str(secrets)])
         run(command, env=env)
+        deployed_at = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     state["deployed"] = True
     receipt.write_text(json.dumps(state))
     print("Cloud collection schedule deployed.")
-    if state.get("hostname") and settings.get("ACCESS_AUD"):
+    if not args.collector_only and state.get("hostname") and settings.get("ACCESS_AUD"):
         url = "https://" + state["hostname"]
         print("Dashboard:", url)
         if guided:
@@ -554,7 +629,7 @@ def cloud(args, zone):
                 "Verified anonymous requests go to Access. Sign in to your dashboard.", url
             )
     if guided:
-        wait_for_collection(dest, env)
+        wait_for_collection(dest, env, deployed_at)
 
 
 def main():
@@ -581,6 +656,8 @@ def main():
     for name in ("account-id", "name", "issuer", "audience", "owner"):
         p.add_argument("--" + name)
     args = p.parse_args()
+    if args.collector_only and args.mode != "cloud":
+        p.error("--collector-only requires cloud mode")
     if args.history_start is not None and args.mode != "cloud":
         p.error("--history-start requires cloud mode")
     if args.schedule_time is not None and (args.mode != "local" or not args.schedule):

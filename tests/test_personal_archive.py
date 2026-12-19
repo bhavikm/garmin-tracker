@@ -532,6 +532,19 @@ def test_guided_cloud_from_empty_account_and_resume(tmp_path, monkeypatch, bucke
     assert checked == [("https://garmin-test.fixture.workers.dev", issuer)] * 2
     assert pages[-1] == checked[0][0]
 
+    args.collector_only = True
+    with pytest.raises(SystemExit, match="viewer settings"):
+        setup.cloud(args, "Australia/Melbourne")
+    args.owner = None
+    setup.cloud(args, "Australia/Melbourne")
+    assert deployments[-1]["vars"]["COLLECTOR_ONLY"] == "1"
+    assert deployments[-1]["vars"]["ACCESS_AUD"] == "fixture-aud"
+    args.collector_only = False
+    args.owner = owner
+    setup.cloud(args, "Australia/Melbourne")
+    assert deployments[-1]["vars"].get("COLLECTOR_ONLY") != "1"
+    assert len(policy) == 1
+
 
 @pytest.mark.parametrize(
     "target,valid",
@@ -572,6 +585,7 @@ def test_current_analysis_cli_selects_personal_archive(tmp_path, monkeypatch, ca
     root.parent.mkdir()
     archive_at(root)
     monkeypatch.setattr(analysis, "PROJECT", tmp_path)
+    monkeypatch.setenv("GARMIN_TIMEZONE", "Australia/Melbourne")
     pulls = []
     monkeypatch.setattr(
         analysis,
@@ -581,11 +595,13 @@ def test_current_analysis_cli_selects_personal_archive(tmp_path, monkeypatch, ca
     argv = ["local_analysis.py", "refresh"]
     config = tmp_path / "selected-installation.json"
     if cloud:
+        config.write_text(json.dumps({"vars": {"GARMIN_TIMEZONE": "Asia/Tokyo"}}))
         argv += ["--personal-config", str(config)]
     monkeypatch.setattr("sys.argv", argv)
     analysis.main()
     result = json.loads(capsys.readouterr().out)
     assert result["source"] == "personal_api"
+    assert result["timezone"] == ("Asia/Tokyo" if cloud else "Australia/Melbourne")
     assert Path(result["database"]).is_symlink()
     assert pulls == ([("pull", root, config)] if cloud else [])
     assert not (tmp_path / "data/local").exists()
@@ -606,3 +622,305 @@ def test_current_analysis_does_not_fall_back_to_historical_store(tmp_path, monke
     with pytest.raises(FileNotFoundError):
         analysis.main()
     assert inspected == [tmp_path / "data/personal"]
+
+
+def test_local_failures_survive_cloud_receipt_and_no_record_is_not_fresh(tmp_path):
+    root = tmp_path / "local"
+    archive_at(root)
+    (root / "sync-status.json").write_text('{"collection_failures":[]}')
+    raw = b"null"
+    sha = hashlib.sha256(raw).hexdigest()
+    key = "v1/json/" + sha
+    (root / "objects" / key).write_bytes(raw)
+    with sqlite3.connect(root / "archive.sqlite") as db:
+        db.execute("INSERT INTO originals VALUES (?,?,?)", (key, sha, len(raw)))
+        db.execute("UPDATE samples SET object=?", (key,))
+        db.execute(
+            "INSERT INTO jobs(kind,key,cycle,error) VALUES('file','1','2026-10-24','failed')"
+        )
+    result = evidence(root, "daily", datetime(2026, 10, 25, 8, tzinfo=UTC), UTC)
+    fresh = result["freshness"]
+    assert fresh["recent_daily_summary_fetched_at"] is None
+    assert fresh["last_daily_fetch_at"]
+    assert fresh["collection_failures"] == [{"source": "local", "kind": "file", "error": "failed"}]
+    assert fresh["cloud_failures"] == []
+
+
+@pytest.mark.parametrize("direction", ["push", "pull"])
+def test_sync_rejects_mismatched_profiles_before_transfer(tmp_path, monkeypatch, direction):
+    import personal_sync as sync
+
+    root = tmp_path / "local"
+    archive_at(root)
+    with sqlite3.connect(root / "archive.sqlite") as db:
+        db.execute("INSERT INTO settings VALUES ('owner_sha256',?)", ("1" * 64,))
+    cfg = tmp_path / "config.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "account_id": "a" * 32,
+                "d1_databases": [{"binding": "DB", "database_id": "id"}],
+                "r2_buckets": [{"binding": "ARCHIVE", "bucket_name": "test"}],
+            }
+        )
+    )
+
+    def export(config, db, dump):
+        db.executescript(SCHEMA.read_text())
+        db.execute("INSERT INTO settings VALUES ('owner_sha256',?)", ("2" * 64,))
+        db.commit()
+
+    monkeypatch.setattr(sync, "export_index", export)
+    monkeypatch.setattr(sync, "sync_objects", lambda *args: pytest.fail("unexpected transfer"))
+    with pytest.raises(ValueError, match="account mismatch"):
+        sync.sync_archive(direction, root, cfg)
+
+
+def test_local_timezone_update_without_key_rotation(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import setup_personal as setup
+
+    config = tmp_path / "data/personal/settings.env"
+    config.parent.mkdir(parents=True)
+    config.write_text("OTHER=preserve\nGARMIN_TIMEZONE=UTC\n")
+    monkeypatch.setattr(setup, "ROOT", tmp_path)
+    monkeypatch.setattr(setup, "run", lambda *args, **kw: None)
+    setup.local(
+        SimpleNamespace(timezone="Asia/Tokyo", rotate_key=False, schedule=False, serve=False),
+        "Asia/Tokyo",
+    )
+    assert config.read_text() == "OTHER=preserve\nGARMIN_TIMEZONE=Asia/Tokyo\n"
+
+
+def test_redeploy_does_not_hide_credential_failure_behind_old_data(monkeypatch):
+    from types import SimpleNamespace
+
+    import setup_personal as setup
+
+    def run(cmd, **kw):
+        sql = cmd[cmd.index("--command") + 1]
+        assert "julianday(fetched)>=" in sql and "last_failure_at" in sql
+        return SimpleNamespace(stdout='[{"results":[{"collected":1,"error":"Garmin HTTP 401"}]}]')
+
+    monkeypatch.setattr(setup, "run", run)
+    with pytest.raises(SystemExit, match="failed job"):
+        setup.wait_for_collection("config", {}, "2026-01-01T00:00:00.000Z")
+
+
+def test_health_check_is_offline_and_reports_damage_and_gaps(tmp_path):
+    from personal_transfer import health_check
+
+    root = tmp_path / "archive"
+    path = archive_at(root)
+    now = datetime(2026, 10, 26, 7, tzinfo=UTC)
+    before = (root / "archive.sqlite").read_bytes()
+    result = health_check(root, UTC, now)
+    assert result["integrity_ok"] and result["objects_checked"] == 1
+    assert result["missing_dates"] == {"count": 1, "latest": ["2026-10-25"]}
+    assert result["incomplete_streams"]["count"] == 1
+    assert (root / "archive.sqlite").read_bytes() == before
+    path.write_bytes(b"broken")
+    assert health_check(root, UTC, now)["objects"]["corrupt"] == 1
+    path.unlink()
+    result = health_check(root, UTC, now)
+    assert not result["integrity_ok"] and result["objects"]["missing"] == 1
+
+
+def test_local_serve_after_failure_requires_readable_archive(tmp_path, monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    import setup_personal as setup
+
+    monkeypatch.delenv("GARMIN_PERSONAL_DIR", raising=False)
+    root = tmp_path / "data/personal"
+    root.parent.mkdir()
+    archive_at(root)
+    (root / "settings.env").write_text("GARMIN_TIMEZONE=UTC")
+    monkeypatch.setattr(setup, "ROOT", tmp_path)
+    calls = []
+
+    def run(cmd):
+        calls.append(cmd[-1])
+        if cmd[-1] == "sync":
+            raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(setup, "run", run)
+    args = SimpleNamespace(timezone=None, rotate_key=False, schedule=False, serve=True)
+    setup.local(args, "UTC")
+    assert calls == ["sync", "serve"]
+    (root / "archive.sqlite").unlink()
+    with pytest.raises(subprocess.CalledProcessError):
+        setup.local(args, "UTC")
+
+
+def test_install_skips_matching_dependencies_but_rechecks_lockfile(tmp_path, monkeypatch):
+    import setup_personal as setup
+
+    monkeypatch.setattr(setup, "APP", tmp_path)
+    modules = tmp_path / "node_modules"
+    wrangler = modules / ".bin/wrangler"
+    monkeypatch.setattr(setup, "WRANGLER", wrangler)
+    for p in [
+        wrangler,
+        modules / "jose/dist/webapi/index.js",
+        tmp_path / "package.json",
+        tmp_path / "package-lock.json",
+    ]:
+        p.parent.mkdir(exist_ok=True, parents=True)
+        p.touch()
+    monkeypatch.setattr(setup, "NODE", "node")
+    monkeypatch.setattr(setup.subprocess, "check_output", lambda *args: b"24")
+    commands = []
+    monkeypatch.setattr(setup, "run", commands.append)
+    setup.install_deps()
+    setup.install_deps()
+    assert len(commands) == 1
+    (tmp_path / "package-lock.json").write_text("new")
+    setup.install_deps()
+    assert len(commands) == 2
+
+
+def test_shared_archive_metrics():
+    from report_metrics import daily_rows
+
+    fixtures = json.loads(Path(__file__).with_name("metric-fixtures.json").read_text())
+    day = datetime(2026, 10, 1, tzinfo=UTC).date()
+    for case in fixtures:
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE records(kind, record_key, payload, fetched_at)")
+            for kind, value in [
+                ("daily", case["daily"]),
+                ("sleep", {"dailySleepDTO": case["sleep"]}),
+            ]:
+                db.execute(
+                    "INSERT INTO records VALUES (?,?,?,?)",
+                    (kind, day.isoformat(), json.dumps(value), "2026-10-02T06:00:00Z"),
+                )
+            row = daily_rows(db, day, day, ZoneInfo("UTC"))[0]
+            assert {key: row[key] for key in case["expected"]} == case["expected"]
+
+
+def test_concurrent_reports_retain_active_recent_and_unrelated_files(tmp_path, monkeypatch):
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    import personal_report as report
+
+    monkeypatch.setattr(report, "PROJECT", tmp_path)
+    root = tmp_path / "archive"
+    archive_at(root)
+    cache = root / "report-cache"
+    cache.mkdir()
+    snapshots = [cache / f"{i:064x}.sqlite" for i in range(10)]
+    for i, path in enumerate(snapshots):
+        path.touch()
+        os.utime(path, (1000 + i, 1000 + i))
+    active = tmp_path / "data/local-personal/analysis.sqlite"
+    active.parent.mkdir(parents=True)
+    active.symlink_to(snapshots[0])
+    unrelated = cache / "mine.sqlite"
+    unrelated.touch()
+    os.utime(unrelated, (1000, 1000))
+    now = datetime(2026, 10, 26, tzinfo=UTC)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        paths = list(
+            pool.map(lambda _: report.read_model(root, now, ZoneInfo("UTC"))["database"], range(8))
+        )
+    assert len(set(paths)) == 1
+    with sqlite3.connect(paths[0]) as db:
+        assert db.execute("PRAGMA quick_check").fetchone() == ("ok",)
+    assert active.is_file() and unrelated.is_file()
+    assert all(path.is_file() for path in snapshots[4:])
+    assert not any(path.exists() for path in snapshots[1:4])
+    for path in snapshots:
+        path.touch()
+    report.prune_report_cache(cache, Path(paths[0]))
+    assert all(path.is_file() for path in snapshots)
+
+
+def test_custom_archive_calendar(tmp_path, monkeypatch):
+    from personal_transfer import health_check
+    from report_metrics import configured_zone
+
+    monkeypatch.delenv("GARMIN_TIMEZONE", raising=False)
+    root = tmp_path / "custom"
+    archive_at(root)
+    (root / "sync-status.json").write_text('{"timezone":"Asia/Tokyo"}')
+    assert str(configured_zone(root=root)) == "Asia/Tokyo"
+    (root / "settings.env").write_text("GARMIN_TIMEZONE=Pacific/Auckland")
+    assert health_check(root)["timezone"] == "Pacific/Auckland"
+
+
+def test_old_error_cannot_block_a_new_deployment(monkeypatch):
+    from types import SimpleNamespace
+
+    import setup_personal as setup
+
+    with sqlite3.connect(":memory:") as db:
+        db.executescript(SCHEMA.read_text())
+        db.execute("INSERT INTO jobs(kind,key,cycle,error) VALUES ('daily','x','x','old error')")
+        db.execute("INSERT INTO settings VALUES ('last_failure_at','2026-01-01T00:00:00Z')")
+        db.execute("INSERT INTO samples VALUES ('sleep','x','2026-01-02T00:00:00+00:00',NULL,'{}')")
+        db.row_factory = sqlite3.Row
+
+        def run(cmd, **kw):
+            result = dict(db.execute(cmd[cmd.index("--command") + 1]).fetchone())
+            assert result == {"collected": 1, "error": None, "idle": None}
+            return SimpleNamespace(stdout=json.dumps([{"results": [result]}]))
+
+        monkeypatch.setattr(setup, "run", run)
+        setup.wait_for_collection("config", {}, "2026-01-02T00:00:00.000Z")
+
+
+@pytest.mark.parametrize("direction", ["pull", "push"])
+def test_sync_checks_untagged_archives_before_merging(tmp_path, monkeypatch, direction):
+    import shutil
+    from contextlib import closing
+
+    import personal_sync as sync
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    for index, root in enumerate((local, remote), start=10):
+        archive_at(root)
+        raw = json.dumps({"userProfileId": index, "totalSteps": 0}).encode()
+        sha = hashlib.sha256(raw).hexdigest()
+        key = "v1/json/" + sha
+        (root / "objects" / key).write_bytes(raw)
+        with sqlite3.connect(root / "archive.sqlite") as db:
+            db.execute("INSERT INTO originals VALUES(?,?,?)", (key, sha, len(raw)))
+            db.execute("UPDATE samples SET object=?", (key,))
+
+    def export(config, db, dump):
+        with closing(sqlite3.connect(remote / "archive.sqlite")) as cloud:
+            cloud.backup(db)
+
+    def read_profile(action, config, folder):
+        assert action == "get"
+        with closing(sqlite3.connect(folder / "archive.sqlite")) as db:
+            assert db.execute("SELECT object FROM originals").fetchall() == [(key,)]
+        path = folder / "objects" / key
+        path.parent.mkdir(parents=True)
+        shutil.copyfile(remote / "objects" / key, path)
+
+    monkeypatch.setattr(sync, "validate_config", lambda _: None)
+    monkeypatch.setattr(sync, "export_index", export)
+    monkeypatch.setattr(sync, "sync_objects", read_profile)
+    with pytest.raises(ValueError, match="account mismatch"):
+        sync.sync_archive(direction, local, tmp_path / "config.json")
+    assert not (local / "objects" / key).exists()
+
+
+def test_idle_redeployment_verifies_schedule_only(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    import setup_personal as setup
+
+    def run(cmd, **kw):
+        assert "last_idle_at" in cmd[cmd.index("--command") + 1]
+        return SimpleNamespace(stdout='[{"results":[{"collected":0,"error":null,"idle":"now"}]}]')
+
+    monkeypatch.setattr(setup, "run", run)
+    setup.wait_for_collection("config", {}, "2026-01-01T00:00:00.000Z")
+    assert "key remains unverified" in capsys.readouterr().out

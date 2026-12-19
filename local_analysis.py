@@ -1,17 +1,20 @@
 """Refresh a Personal API archive and prepare local report evidence without cloud writes."""
 
 import argparse
+import json
 import logging
 import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from archive_io import encode, local_lock, private_write
 from personal_report import evidence as personal_evidence
 from personal_report import read_model
 from personal_sync import load_credentials, sync_archive
-from report_metrics import TZ
+from report_metrics import configured_zone
+from weekly_charts import write_charts
 
 PROJECT = Path(__file__).resolve().parent
 
@@ -21,6 +24,11 @@ def main():
     logging.disable(logging.CRITICAL)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("refresh", "daily", "weekly"))
+    parser.add_argument(
+        "--include-sunday",
+        action="store_true",
+        help="On Sundays, review this week including Sunday's available data (weekly only)",
+    )
     parser.add_argument("--personal-config", type=Path, help="Pull this Cloudflare archive first")
     parser.add_argument(
         "--personal-root",
@@ -29,6 +37,8 @@ def main():
     )
     parser.add_argument("--credentials-file", type=Path, help="Private read-only cloud credentials")
     args = parser.parse_args()
+    if args.include_sunday and args.command != "weekly":
+        parser.error("--include-sunday requires weekly")
     if args.credentials_file and not args.personal_config:
         parser.error("--credentials-file requires --personal-config")
     archive = args.personal_root or PROJECT / "data" / (
@@ -41,11 +51,15 @@ def main():
     with local_lock(root):
         downloaded = False
         if args.personal_config:
+            settings = json.loads(args.personal_config.read_text())["vars"]
+            zone = ZoneInfo(settings["GARMIN_TIMEZONE"])
             if args.credentials_file:
                 load_credentials(args.credentials_file)
             counts = sync_archive("pull", archive, args.personal_config)
             downloaded = any(counts.values())
-        metadata = read_model(archive, now, TZ)
+        else:
+            zone = configured_zone(PROJECT, root=archive)
+        metadata = read_model(archive, now, zone)
         metadata["downloaded"] = downloaded
         private_write(root / "current.json", (encode(metadata) + "\n").encode())
         link = root / "analysis.sqlite.next"
@@ -55,12 +69,15 @@ def main():
         output = {
             "database": str(root / "analysis.sqlite"),
             "downloaded": downloaded,
+            "timezone": str(zone),
             "source": "personal_api",
             "cloud_last_success_at": metadata["manifest"].get("last_success_at"),
             "history_included": bool(metadata.get("history")),
         }
         if args.command != "refresh":
-            evidence = personal_evidence(archive, args.command, now, TZ, metadata)
+            evidence = personal_evidence(
+                archive, args.command, now, zone, metadata, include_sunday=args.include_sunday
+            )
             path = (
                 PROJECT
                 / "data/reports"
@@ -68,6 +85,7 @@ def main():
                 / (f"{evidence['target_end']}-{now.strftime('%Y%m%dT%H%M%S%fZ')}.json")
             )
             private_write(path, (encode(evidence) + "\n").encode())
+            output.update(write_charts(path, evidence))
             output.update(
                 evidence_file=str(path),
                 warnings=evidence["warnings"],

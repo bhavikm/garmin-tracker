@@ -16,6 +16,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from contextlib import closing
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from setup_personal import PERSONAL, WRANGLER
@@ -77,6 +78,95 @@ def verify(db, root):
             raise ValueError("Object path escapes archive")
         if path.stat().st_size != size or digest(path) != sha:
             raise ValueError("Archive checksum mismatch")
+
+
+def health_check(root, zone=None, now=None):
+    """Read one archive snapshot, reporting damage without touching collection state."""
+    from report_metrics import configured_zone, read_db, timestamp
+
+    receipt = root / "sync-status.json"
+    remote = json.loads(receipt.read_text()) if receipt.exists() else {}
+    if zone is None:
+        zone = configured_zone(root=root)
+    now = now or datetime.now(UTC)
+    today = now.astimezone(zone).date()
+    errors = {"missing": 0, "corrupt": 0, "invalid": 0}
+    with closing(read_db(root / "archive.sqlite")) as db:
+        db.execute("BEGIN")
+        if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise ValueError("Invalid archive database")
+        dangling = db.execute(
+            "SELECT count(*) FROM (SELECT object FROM samples UNION SELECT object FROM revisions "
+            "EXCEPT SELECT object FROM originals)"
+        ).fetchone()[0]
+        checked = 0
+        objects = (root / "objects").resolve()
+        for key, sha, size in db.execute("SELECT object,sha256,bytes FROM originals"):
+            checked += 1
+            path = objects / key
+            if not OBJECT.fullmatch(key) or not path.resolve().is_relative_to(objects):
+                errors["invalid"] += 1
+                continue
+            try:
+                if not size or path.stat().st_size != size or digest(path) != sha:
+                    errors["corrupt"] += 1
+            except FileNotFoundError:
+                errors["missing"] += 1
+        partial, empty = set(), set()
+        coverage = {}
+        streams = {"daily", "sleep", "hrv", "heart_rate", "spo2", "activities"}
+        for kind, key, fetched, display in db.execute(
+            "SELECT kind,key,fetched,display FROM samples WHERE kind IN "
+            "('daily','sleep','hrv','heart_rate','spo2','activities')"
+        ):
+            day = date.fromisoformat(key)
+            coverage.setdefault(day, set()).add(kind)
+            if day < today and timestamp(fetched).astimezone(zone).date() <= day:
+                partial.add(key)
+            if kind == "daily" and day < today:
+                try:
+                    values = json.loads(display)
+                except json.JSONDecodeError:
+                    values = None
+                if not isinstance(values, dict) or not any(
+                    type(v) in (float, int) for k, v in values.items() if k != "watch_sync_at"
+                ):
+                    empty.add(key)
+        missing, incomplete = [], []
+        if coverage:
+            day = min(coverage)
+            while day < today:
+                if day not in coverage:
+                    missing.append(day.isoformat())
+                elif coverage[day] != streams:
+                    incomplete.append(day.isoformat())
+                day += timedelta(days=1)
+        pending, failed, expired = db.execute(
+            "SELECT count(*) FILTER (WHERE done=0), count(error), "
+            "count(*) FILTER (WHERE done=0 AND lease IS NOT NULL AND available<=?) FROM jobs",
+            (int(now.timestamp() * 1000),),
+        ).fetchone()
+
+    def dates(values):
+        return {"count": len(values), "latest": sorted(values)[-10:]}
+
+    return {
+        "integrity_ok": not (dangling or any(errors.values())),
+        "objects_checked": checked,
+        "objects": errors,
+        "dangling_references": dangling,
+        "pending_jobs": pending,
+        "failed_jobs": failed,
+        "expired_leases": expired,
+        "cloud_failures_at_last_pull": len(remote.get("collection_failures", [])),
+        "cloud_checked_at": remote.get("checked_r2_at"),
+        "timezone": str(zone),
+        "personal_api_days": len(coverage),
+        "missing_dates": dates(missing),
+        "incomplete_streams": dates(incomplete),
+        "collected_before_day_end": dates(partial),
+        "empty_daily_summaries": dates(empty),
+    }
 
 
 def export_index(config, db, dump):
@@ -244,8 +334,13 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
-    parser.add_argument("destination", type=Path)
+    parser.add_argument("destination", type=Path, nargs="?")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--check",
+        action="store_true",
+        help="Audit a local archive without writes or network access",
+    )
     mode.add_argument(
         "--from-cloud", action="store_true", help="Source is a Wrangler installation config"
     )
@@ -253,6 +348,14 @@ def main():
         "--to-cloud", action="store_true", help="Destination is a fresh isolated Cloudflare config"
     )
     args = parser.parse_args()
+    if args.check:
+        if args.destination:
+            parser.error("--check only takes a source directory")
+        report = health_check(args.source)
+        print(json.dumps(report, indent=2))
+        raise SystemExit(0 if report["integrity_ok"] else 1)
+    if not args.destination:
+        parser.error("a destination is required for transfers")
     if args.to_cloud:
         restore_cloud(args.source, args.destination)
     else:

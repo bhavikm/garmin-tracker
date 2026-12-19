@@ -10,6 +10,7 @@ from setup_personal import ROOT
 FILES = [
     "archive_io.py",
     "report_metrics.py",
+    "weekly_charts.py",
     "personal_report.py",
     "local_analysis.py",
     "personal_transfer.py",

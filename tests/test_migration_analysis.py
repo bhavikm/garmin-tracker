@@ -3,6 +3,7 @@ import hashlib
 import json
 import sqlite3
 from datetime import UTC, date, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -95,6 +96,37 @@ def test_calendar_windows_across_dst():
     assert bounds("weekly", date(2026, 10, 5)) == expected
     assert bounds("weekly", date(2026, 10, 11)) == expected
     assert bounds("weekly", date(2026, 10, 12)) == (date(2026, 10, 5), date(2026, 10, 11))
+
+
+def test_sunday_review_keeps_partial_sunday_separate_from_comparisons(source):
+    for day in range(5, 12):
+        source.record("daily", f"2026-10-{day:02}", {"totalSteps": 100 if day == 11 else 5000})
+    source.db.execute("UPDATE records SET fetched_at='2026-10-11T01:00:00+00:00'")
+    source.db.commit()
+    metadata = {
+        "checked_at": "2026-10-11T08:00:00+00:00",
+        "database": "test",
+        "manifest": ReadStore(source).manifest,
+    }
+    result = packet(
+        source.db,
+        metadata,
+        "weekly",
+        datetime(2026, 10, 11, 8, tzinfo=UTC),
+        ZoneInfo("Australia/Melbourne"),
+        include_sunday=True,
+    )
+    assert (result["target_start"], result["target_end"]) == ("2026-10-05", "2026-10-11")
+    assert (result["baseline_start"], result["baseline_end"]) == ("2026-09-07", "2026-10-04")
+    assert result["target_days"][-1]["steps"] == 100
+    assert result["comparisons"]["steps"]["observed"]["n"] == 7
+    completed = result["comparisons"]["steps"]["collected_after_day_end"]
+    assert completed["n"] == 6
+    assert completed["mean"] == 5000
+    assert bounds("weekly", date(2026, 10, 12), include_sunday=True) == (
+        date(2026, 10, 5),
+        date(2026, 10, 11),
+    )
 
 
 def test_report_uses_yesterday_not_today_and_excludes_partial_baselines(source):

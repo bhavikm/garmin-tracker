@@ -39,7 +39,8 @@ Python 3.12. If you just want to see what it looks like, [try the demo](#demo).
 
    Paste your key at the hidden prompt. Keep it out of the chat. Setup saves it
    in `data/personal/settings.env`, which Git ignores, then fetches the last
-   seven days and opens the dashboard.
+   seven days. Open the dashboard URL printed in the terminal. To view saved
+   data offline later, run `node cloud_dashboard/personal/local.js serve`.
 4. **Set up daily collection.** Run `python3 setup_personal.py local --schedule`
    or ask your agent to run it. It'll use the key you already entered and run
    at 4 am by default.
