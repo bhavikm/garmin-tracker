@@ -1,3 +1,4 @@
+import { DamagedDownload } from "./collector.js";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -39,7 +40,9 @@ export async function localStore(root) {
     },
   };
   function path(key) {
-    if (!/^v1\/((json|legacy)\/[a-f0-9]{64}|files\/\d+\/[a-f0-9-]{36})$/.test(key))
+    if (
+      !/^v1\/((json|legacy)\/[a-f0-9]{64}|files\/\d+\/[a-f0-9-]{36})$/.test(key)
+    )
       throw new Error("Invalid archive object");
     return join(root, "objects", key);
   }
@@ -67,6 +70,7 @@ export async function localStore(root) {
         const sha = hash.digest("hex");
         if (options.sha256 && options.sha256 !== sha)
           throw new Error("Local object checksum mismatch");
+        if (!(await stat(temp)).size) throw new Error("Empty activity file");
         await rename(temp, file);
         return sha;
       } finally {
@@ -91,16 +95,24 @@ export async function localFile(bucket, id, body) {
   const sha = await bucket.put(key, body);
   const file = await bucket.get(key);
   await file.body.cancel();
+  if (!file.size) throw new Error("Empty activity file");
   return { key, sha, size: file.size };
 }
 export async function localVerify(bucket, stored) {
-  const file = await bucket.get(stored.key),
-    check = createHash("sha256");
-  for await (const bytes of file.body) check.update(bytes);
+  let file;
+  const check = createHash("sha256");
+  try {
+    file = await bucket.get(stored.key);
+    for await (const bytes of file.body) check.update(bytes);
+  } catch (error) {
+    if (error.code === "ENOENT")
+      throw new DamagedDownload("Stored file missing");
+    throw error;
+  }
   if (
     !file.size ||
     file.size !== stored.size ||
     check.digest("hex") !== stored.sha
   )
-    throw new Error("Local file verification failed");
+    throw new DamagedDownload("Local file verification failed");
 }

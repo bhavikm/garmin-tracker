@@ -42,7 +42,7 @@ test("activity pool lengths are centimetres regardless of display preference", (
 
 async function oldSwimView(t) {
   const env = await setup(t);
-  await seed(env.DB, "2026-10-20", "2026-10-21");
+  stmt(env.DB,"INSERT INTO jobs(kind,key,cycle) VALUES('activities','2026-10-20','2026-10-21')").run();
   const swims = [
     { activityId: 42, poolLength: 5000, unitOfPoolLength: { unitKey: "meter" } },
     { activityId: 43, poolLength: 2286, unitOfPoolLength: { unitKey: "yard" } },
@@ -157,8 +157,10 @@ test("rate-limited day retains its previous complete data and pauses all streams
   const env = await setup(t),
     day = "2026-10-20";
   await seed(env.DB, day, day);
-  const ok = { read: async () => [] };
+  const ok = { read: async kind => kind === "daily" ? {totalSteps: 1} : [] };
+  await runOne(env, { client: ok }); // daily summary
   await runOne(env, { client: ok }); // activity list
+  stmt(env.DB, "UPDATE jobs SET done=0 WHERE kind='activities'").run();
   await assert.rejects(
     runOne(env, {
       client: {
@@ -214,7 +216,7 @@ for (const status of [500, 504, 520]) {
   test(`Garmin HTTP ${status} preserves data and records a recoverable retry`, async (t) => {
     const env = await setup(t),
       day = "2026-10-20";
-    await seed(env.DB, day, day);
+    stmt(env.DB,"INSERT INTO jobs(kind,key,cycle) VALUES('activities',?,?)",day,day).run();
     await runOne(env, { client: { read: async () => [] } });
     const prior = await stmt(
       env.DB, "SELECT * FROM samples WHERE kind='activities'",
@@ -261,7 +263,7 @@ test("hosted seeding has its own tick and retries remain observable", async (t) 
   t.mock.method(globalThis, "fetch", async (_url, init) => {
     requests++;
     if (init.method === "POST") return new Response("synthetic-private-token");
-    return fail ? new Response(null, { status: 504 }) : Response.json({});
+    return fail ? new Response(null, { status: 504 }) : Response.json([]);
   });
   await hosted.scheduled({}, env);
   assert.equal(requests, 0);
@@ -269,14 +271,14 @@ test("hosted seeding has its own tick and retries remain observable", async (t) 
   assert.equal((await stmt(env.DB, "SELECT count(*) AS n FROM jobs").first()).n, 42);
   await assert.rejects(hosted.scheduled({}, env), DeferredJobError);
   assert.equal(errors[0].status, "retry_scheduled");
-  assert.equal(errors[0].kind, "activities");
+  assert.equal(errors[0].kind, "daily");
   assert.equal(errors[0].httpStatus, 504);
   assert.equal(errors[0].attempt, 1);
   assert.equal(JSON.stringify(errors).includes("synthetic-private"), false);
   fail = false;
   await hosted.scheduled({}, env);
-  assert.deepEqual(logs.at(-1), { status: "done", kind: "daily" });
-  assert.equal((await stmt(env.DB, "SELECT done FROM jobs WHERE kind='activities' ORDER BY key DESC LIMIT 1").first()).done, 0);
+  assert.deepEqual(logs.at(-1), { status: "done", kind: "activities" });
+  assert.equal((await stmt(env.DB, "SELECT done FROM jobs WHERE kind='daily' ORDER BY key DESC LIMIT 1").first()).done, 0);
 });
 
 test("first run, missed schedules, and bounded history filling", async (t) => {
@@ -416,3 +418,373 @@ for (const [label, code, retryAfter, expectedWaits] of [
     assert.ok(job.available > Date.now());
   });
 }
+
+for (const gap of [6, 7, 8, 10]) {
+  test(`local catch-up after ${gap} days settles the last partial day and resumes history`, async (t) => {
+    const { seedRecent, seedBackfill } =
+      await import("../personal/collector.js");
+    const { offsetDay } = await import("../personal/garmin.js");
+    const env = { ...(await setup(t)), GARMIN_HISTORY_START: "2026-08-01" };
+    const start = "2026-10-01";
+    const client = {
+      read: async (kind) => (kind === "activities" ? [] : { totalSteps: 0 }),
+    };
+    for (const n of [0, ...Array.from({ length: 6 }, (_, i) => gap + i)]) {
+      const now = new Date(offsetDay(start, n) + "T04:00:00Z");
+      await seedRecent(env, now);
+      await seedBackfill(env, now);
+      while ((await runOne(env, { client, now })).status === "done") {}
+    }
+    assert.equal(
+      stmt(
+        env.DB,
+        "SELECT count(*) n FROM settings WHERE key LIKE 'catchup%'",
+      ).first().n,
+      0,
+    );
+    assert.ok(
+      stmt(env.DB, "SELECT value FROM settings WHERE key='backfill'").first()
+        .value < "2026-09-23",
+    );
+    assert.equal(
+      stmt(
+        env.DB,
+        "SELECT count(*) n FROM jobs WHERE key>=? AND key<? AND cycle>key AND done=1",
+        start,
+        offsetDay(start, gap),
+      ).first().n,
+      gap * 6,
+    );
+  });
+}
+
+test("empty and damaged activity files recover without publishing invalid files", async (t) => {
+  const { localVerify } = await import("../personal/local-store.js");
+  const env = await setup(t);
+  stmt(
+    env.DB,
+    "INSERT INTO jobs(kind,key,cycle) VALUES('file','13','2026-10-01')",
+  ).run();
+  let calls = 0;
+  const client = {
+    read: async () => new Response(++calls === 1 ? "" : "valid"),
+  };
+  const run = () =>
+    runOne(env, { client, storeFile: localFile, checkFile: localVerify });
+  await assert.rejects(run(), /empty response/);
+  assert.equal(stmt(env.DB, "SELECT count(*) n FROM originals").first().n, 0);
+  stmt(env.DB, "UPDATE jobs SET available=0").run();
+  await run();
+  const { object } = stmt(
+    env.DB,
+    "SELECT object FROM samples WHERE kind='file_download'",
+  ).first();
+  await writeFile(join(env.root, "objects", object), "wrong");
+  await assert.rejects(run(), /verification failed/);
+  assert.equal(
+    stmt(env.DB, "SELECT done FROM jobs WHERE kind='file'").first().done,
+    0,
+  );
+  assert.equal(
+    stmt(env.DB, "SELECT count(*) n FROM samples WHERE kind='file'").first().n,
+    0,
+  );
+  stmt(env.DB, "UPDATE jobs SET available=0").run();
+  await run();
+  await run();
+  assert.equal(calls, 3);
+  assert.notEqual(
+    stmt(env.DB, "SELECT object FROM samples WHERE kind='file'").first().object,
+    object,
+  );
+  assert.equal(
+    stmt(env.DB, "SELECT count(*) n FROM jobs WHERE error IS NOT NULL").first()
+      .n,
+    0,
+  );
+});
+
+test("a new client with another profile cannot write an activity list, including on upgrade", async (t) => {
+  const env = await setup(t);
+  const day = "2026-10-01";
+  stmt(
+    env.DB,
+    "INSERT INTO jobs(kind,key,cycle) VALUES('daily',?,?)",
+    day,
+    day,
+  ).run();
+  await runOne(env, {
+    client: { read: async () => ({ userProfileId: 11, totalSteps: 0 }) },
+  });
+  assert.equal(
+    stmt(
+      env.DB,
+      "SELECT length(value) n FROM settings WHERE key='owner_sha256'",
+    ).first().n,
+    64,
+  );
+  stmt(env.DB, "DELETE FROM settings WHERE key='owner_sha256'").run();
+  stmt(
+    env.DB,
+    "INSERT INTO jobs(kind,key,cycle) VALUES('activities',?,?)",
+    day,
+    day,
+  ).run();
+  const calls = [];
+  await assert.rejects(
+    runOne(env, {
+      client: {
+        read: async (kind) => {
+          calls.push(kind);
+          return { userProfileId: 22 };
+        },
+      },
+    }),
+    /account mismatch/,
+  );
+  assert.deepEqual(calls, ["daily"]);
+  assert.equal(stmt(env.DB, "SELECT count(*) n FROM samples").first().n, 1);
+});
+
+test("a recent null response cannot refresh the archive but zero steps can", async (t) => {
+  const env = await setup(t);
+  const { archivePage } = await import("../personal/view.js");
+  const now = new Date("2026-10-01T03:00:00Z");
+  const sql =
+    "INSERT OR REPLACE INTO samples VALUES('daily','2026-10-01',?,NULL,?)";
+  for (const [raw, stale] of [
+    [null, true],
+    [{ totalSteps: 0 }, false],
+  ]) {
+    stmt(
+      env.DB,
+      sql,
+      now.toISOString(),
+      JSON.stringify(project("daily", raw)),
+    ).run();
+    const { freshness } = await archivePage(env, "", now);
+    assert.equal(freshness.stale, stale);
+    assert.equal(freshness.last_daily_fetch_at, now.toISOString());
+  }
+});
+
+test("newest 35 dates first with complete backwards pagination and indexed coverage", async (t) => {
+  const env = await setup(t);
+  const { offsetDay } = await import("../personal/garmin.js");
+  const dates = Array.from({ length: 73 }, (_, i) =>
+    offsetDay("2026-01-01", i),
+  );
+  for (const day of dates) {
+    stmt(
+      env.DB,
+      "INSERT INTO samples VALUES('daily',?,?,NULL,?)",
+      day,
+      day + "T04:00:00Z",
+      JSON.stringify({ steps: 1, watch_sync_at: day + "T01:00:00" }),
+    ).run();
+  }
+  await seed(env.DB, dates.at(-1), dates.at(-1));
+  const fetchPage = async (query) =>
+    (
+      await serve(new Request("http://localhost/api/data?" + query), env)
+    ).json();
+  let page = await fetchPage("recent=1");
+  assert.deepEqual(
+    page.days.map((d) => d.day),
+    dates.slice(-35),
+  );
+  assert.equal(page.freshness.pending_jobs, 6);
+  assert.equal(page.freshness.daily_dates, 73);
+  assert.equal(page.freshness.last_watch_sync_at, dates.at(-1) + "T01:00:00");
+  const all = [...page.days];
+  while (page.before) {
+    page = await fetchPage("before=" + page.before);
+    all.unshift(...page.days);
+  }
+  assert.deepEqual(
+    all.map((d) => d.day),
+    dates,
+  );
+  assert.deepEqual(
+    (await fetchPage("")).days.map((d) => d.day),
+    dates.slice(0, 31),
+  );
+});
+
+test("shared archive metrics", async () => {
+  const fixtures = JSON.parse(
+    await readFile(
+      new URL("../../tests/metric-fixtures.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  for (const { daily, sleep, expected } of fixtures) {
+    const actual = { ...project("daily", daily), ...project("sleep", sleep) };
+    for (const [key, value] of Object.entries(expected))
+      assert.equal(actual[key], value, key);
+  }
+});
+
+test("collector-only rejects pages and data before attempting Access", async () => {
+  const env = {
+    COLLECTOR_ONLY: "1",
+    get ACCESS_ISSUER() {
+      throw new Error("viewer enabled");
+    },
+  };
+  for (const path of ["/", "/app.js", "/api/data?recent=1"])
+    assert.equal(
+      (await hosted.fetch(new Request("https://test.invalid" + path), env))
+        .status,
+      403,
+    );
+});
+
+test("check older summaries on upgrade and reject a new unidentified client", async (t) => {
+  const env = await setup(t);
+  for (const day of ["2026-10-01", "2026-10-02"]) {
+    stmt(
+      env.DB,
+      "INSERT INTO jobs(kind,key,cycle) VALUES('daily',?,?)",
+      day,
+      day,
+    ).run();
+    await runOne(env, {
+      client: { read: async () => ({ userProfileId: 5, calendarDate: day }) },
+    });
+  }
+  const latest = stmt(
+    env.DB,
+    "SELECT object FROM samples ORDER BY key DESC LIMIT 1",
+  ).first();
+  await rm(join(env.root, "objects", latest.object));
+  stmt(env.DB, "DELETE FROM settings WHERE key='owner_sha256'").run();
+  stmt(
+    env.DB,
+    "INSERT INTO jobs(kind,key,cycle) VALUES('daily','2026-10-03','2026-10-03')",
+  ).run();
+  const now = new Date("2026-10-03T01:00:00Z");
+  await assert.rejects(
+    runOne(env, { now, client: { read: async () => null } }),
+    /identity unavailable/,
+  );
+  assert.equal(stmt(env.DB, "SELECT count(*) n FROM samples").first().n, 2);
+  stmt(env.DB, "DELETE FROM settings WHERE key='pause_until'").run();
+  stmt(env.DB, "UPDATE jobs SET available=0").run();
+  await assert.rejects(
+    runOne(env, {
+      now,
+      client: {
+        read: async (_, day) =>
+          day === "2026-10-03" ? null : { userProfileId: 6 },
+      },
+    }),
+    /account mismatch/,
+  );
+});
+
+test("repeated missing downloads back off and a later recovery clears the repair count", async (t) => {
+  const { localVerify } = await import("../personal/local-store.js");
+  const env = await setup(t);
+  stmt(
+    env.DB,
+    "INSERT INTO jobs(kind,key,cycle) VALUES('file','23','2026-01-01')",
+  ).run();
+  const client = { read: async () => new Response("file") };
+  const run = () =>
+    runOne(env, { client, storeFile: localFile, checkFile: localVerify });
+  for (let i = 0; i < 3; i++) {
+    stmt(env.DB, "UPDATE jobs SET available=0").run();
+    await run();
+    const row = stmt(
+      env.DB,
+      "SELECT object FROM samples WHERE kind='file_download'",
+    ).first();
+    await rm(join(env.root, "objects", row.object));
+    await assert.rejects(run(), /verification failed/);
+    assert.equal(stmt(env.DB, "SELECT count(*) n FROM originals").first().n, 0);
+  }
+  const job = stmt(
+    env.DB,
+    "SELECT done,available FROM jobs WHERE kind='file'",
+  ).first();
+  assert.equal(job.done, 0);
+  assert.ok(job.available > Date.now() + 23 * 3600000);
+  stmt(env.DB, "UPDATE jobs SET available=0").run();
+  await run();
+  await run();
+  assert.equal(
+    stmt(
+      env.DB,
+      "SELECT count(*) n FROM settings WHERE key LIKE 'repairs:%'",
+    ).first().n,
+    0,
+  );
+});
+
+test("two empty days can still confirm the pinned profile", async (t) => {
+  const env = await setup(t);
+  const now = new Date("2026-10-03T01:00:00Z");
+  stmt(
+    env.DB,
+    "INSERT INTO jobs(kind,key,cycle) VALUES('daily','2026-10-01','2026-10-01')",
+  ).run();
+  await runOne(env, {
+    now,
+    client: { read: async () => ({ userProfileId: 5 }) },
+  });
+  stmt(
+    env.DB,
+    "INSERT INTO jobs(kind,key,cycle) VALUES('daily','2026-10-03','2026-10-03')",
+  ).run();
+  const dates = [];
+  const result = await runOne(env, {
+    now,
+    client: {
+      read: async (_, day) => {
+        dates.push(day);
+        return day === "2026-10-01" ? { userProfileId: 5 } : null;
+      },
+    },
+  });
+  assert.equal(result.status, "done");
+  assert.deepEqual(dates, ["2026-10-03", "2026-10-02", "2026-10-01"]);
+});
+
+test("another owner winning the first commit rolls back the losing job and pauses collection", async (t) => {
+  const env = await setup(t);
+  stmt(
+    env.DB,
+    "INSERT INTO jobs(kind,key,cycle) VALUES('daily','2026-10-01','2026-10-01')",
+  ).run();
+  await assert.rejects(
+    runOne(env, {
+      client: {
+        read: async () => {
+          stmt(
+            env.DB,
+            "INSERT INTO settings VALUES('owner_sha256',?)",
+            "a".repeat(64),
+          ).run();
+          return { userProfileId: 5 };
+        },
+      },
+    }),
+    /account mismatch/,
+  );
+  assert.equal(stmt(env.DB, "SELECT count(*) n FROM samples").first().n, 0);
+  assert.equal((await runOne(env)).status, "paused");
+});
+
+test("an idle schedule is distinguishable from pending work after redeployment", async (t) => {
+  const env = { ...await setup(t), GARMIN_PERSONAL_API_KEY: "synthetic" };
+  t.mock.method(console, "log", () => {});
+  await hosted.scheduled({}, env);
+  const idle = () => stmt(env.DB, "SELECT value FROM settings WHERE key='last_idle_at'").first();
+  stmt(env.DB, "UPDATE jobs SET available=?", Date.now() + 3600000).run();
+  await hosted.scheduled({}, env);
+  assert.equal(idle(), undefined);
+  stmt(env.DB, "UPDATE jobs SET done=1").run();
+  await hosted.scheduled({}, env);
+  assert.ok(idle().value);
+});

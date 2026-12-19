@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildDemo, demoResponse } from "../personal/demo.js";
+import { buildDemo, demoClient, demoResponse } from "../personal/demo.js";
 import { offsetDay } from "../personal/garmin.js";
 import { archivePage } from "../personal/view.js";
 
@@ -54,4 +54,13 @@ test("demo responses are deterministic and keep missing values distinct from zer
     if (demoResponse("sleep", day, "2026-11-27", 400) === null) gaps++;
   }
   assert.ok(gaps > 0 && gaps < 40, "a few nights have no sleep record");
+});
+
+test("demo watch sync cannot be in the future when the local date is ahead of UTC", async () => {
+  const now = new Date("2026-10-01T14:20:00Z");
+  const client = demoClient("2026-10-02", 10, now);
+  for (const day of ["2026-10-02", "2026-10-01"]) {
+    const daily = await client.read("daily", day);
+    assert.ok(Date.parse(daily.lastSyncTimestampGMT + "Z") <= now.getTime());
+  }
 });

@@ -44,10 +44,8 @@ export function project(kind, raw) {
       return {
         sleep_hours: divide(value(v.sleepTimeSeconds, 1), 3600),
         sleep_score: value(v.sleepScores?.overall?.value, 0, 100),
-        sleep_respiration: value(
-          v.averageRespirationValue ?? v.averageRespiration,
-          1,
-        ),
+        sleep_respiration:
+          value(v.averageRespirationValue, 1) ?? value(v.averageRespiration, 1),
         sleep_stress: value(v.avgSleepStress, 0, 100),
         bedtime_hour: sleepClock(v.sleepStartTimestampLocal, true),
         wake_hour: sleepClock(v.sleepEndTimestampLocal, false),

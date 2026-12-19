@@ -93,7 +93,10 @@
               </summary>
               <div id="extra-metric-grid" class="metric-grid"></div>
             </details>
-            <section class="panel changes-panel">
+            <button type="button" class="button button-secondary" id="load-history" hidden>
+              Load full history and comparisons
+            </button>
+            <section class="panel changes-panel" id="changes-panel">
               <div class="panel-heading">
                 <div>
                   <h2>What changed?</h2>
@@ -160,7 +163,7 @@
                   classification can vary by device and activity.
                 </p>
               </section>
-              <section class="panel habits-panel">
+              <section class="panel habits-panel" id="fitness-panel">
                 <div class="panel-heading">
                   <div>
                     <h3>Estimated VO₂ max</h3>

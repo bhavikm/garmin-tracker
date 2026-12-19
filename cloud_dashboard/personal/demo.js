@@ -165,14 +165,18 @@ export function demoResponse(kind, day, today, total) {
   }
 }
 
-export function demoClient(today, total) {
+export function demoClient(today, total, now = new Date()) {
   return {
     async read(kind, key) {
       if (kind === "file") {
         const bytes = new TextEncoder().encode("SYNTHETIC DEMO ACTIVITY " + key + "\n");
         return new Response(bytes, { headers: { "Content-Length": String(bytes.length) } });
       }
-      return demoResponse(kind, key, today, total);
+      const response = demoResponse(kind, key, today, total);
+      // The fixture uses UTC clock times. A local calendar date can be ahead of UTC.
+      if (kind === "daily" && Date.parse(response.lastSyncTimestampGMT + "Z") > now.getTime())
+        response.lastSyncTimestampGMT = now.toISOString().slice(0, 19);
+      return response;
     },
   };
 }
@@ -188,7 +192,7 @@ export async function buildDemo(root, { days = 400, zone, now = new Date() } = {
   const today = calendarDay(now, zone);
   const env = { ...store, LOCAL: true, GARMIN_TIMEZONE: zone };
   for (let i = days - 1; i >= 0; i--) await seed(env.DB, offsetDay(today, -i), today);
-  const options = { client: demoClient(today, days), storeFile: localFile, checkFile: localVerify };
+  const options = { client: demoClient(today, days, now), storeFile: localFile, checkFile: localVerify };
   let completed = 0;
   // runOne throws if a synthetic response is rejected, so a finished loop means a clean archive.
   for (;;) {

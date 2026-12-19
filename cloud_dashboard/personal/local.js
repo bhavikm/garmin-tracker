@@ -1,3 +1,4 @@
+import { collectionStatus } from "./view.js";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { garminClient, calendarDay, offsetDay, validDay } from "./garmin.js";
@@ -69,6 +70,7 @@ async function main() {
     } else if (command === "status") {
       console.log(
         JSON.stringify({
+          ...(await collectionStatus(env)),
           jobs: store.DB.prepare(
             "SELECT kind,done,count(*) AS count,max(error) AS error FROM jobs GROUP BY kind,done",
           ).all().results,

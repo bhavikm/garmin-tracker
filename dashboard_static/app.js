@@ -41,6 +41,7 @@
   let coveragePage = 0;
   let preparingHourly = false;
   let refreshing = false;
+  let loading = false;
   let plotTips = [];
   let resizeTimer;
   const number = new Intl.NumberFormat(undefined);
@@ -374,6 +375,10 @@
     }[state.period];
     $("slice-note").textContent =
       `${rangeName} · ${plural(rows.length, "eligible day")} · ${state.partial ? "Partial days included" : "Partial days excluded"} · ${escapeHTML(archive.timezone)} dates`;
+    $("load-history").hidden = !archive.before;
+    $("changes-panel").hidden = Boolean(archive.before);
+    $("fitness-panel").hidden = Boolean(archive.before);
+    $("activity-count").hidden = Boolean(archive.before);
     $("activity-count").textContent = number.format(
       filteredActivities(false).length,
     );
@@ -459,7 +464,8 @@
       $(id)
         .querySelectorAll("[data-metric]")
         .forEach((button) => {
-          button.addEventListener("click", () => {
+          button.addEventListener("click", async () => {
+            if (archive.before && !(await loadData(true))) return;
             state.metric = button.dataset.metric;
             detailOpen = true;
             update();
@@ -1293,7 +1299,12 @@
   }
   function formatTimestamp(value) {
     if (!value) return "Not recorded";
-    const date = new Date(value);
+    const date = new Date(
+      typeof value === "string" &&
+        /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?$/.test(value)
+        ? value + "Z"
+        : value,
+    );
     if (!Number.isFinite(date.getTime())) return String(value);
     try {
       return new Intl.DateTimeFormat(undefined, {
@@ -1313,7 +1324,11 @@
     const fresh = archive.freshness || {};
     const cloud = archive.delivery?.mode === "cloud";
     $("privacy-label").textContent = cloud ? "Private" : "Local";
+    const failed = Array.isArray(fresh.collection_failures)
+      ? fresh.collection_failures.length
+      : fresh.collection_failures || 0;
     const problems =
+      failed ||
       fresh.stale ||
       fresh.publication_stale ||
       fresh.refresh_error ||
@@ -1321,13 +1336,15 @@
     $("freshness-dot").classList.toggle("warning", Boolean(problems));
     $("freshness-label").textContent = fresh.stale
       ? "Collection is overdue"
-      : fresh.cache_only || fresh.refresh_error
-        ? "Showing the local cache"
-        : fresh.publication_stale
-          ? "Dashboard update is overdue"
-          : cloud
-            ? "Your private cloud archive"
-            : "Your local archive";
+      : failed
+        ? "Collection errors recorded"
+        : fresh.cache_only || fresh.refresh_error
+          ? "Showing the local cache"
+          : fresh.publication_stale
+            ? "Dashboard update is overdue"
+            : cloud
+              ? "Your private cloud archive"
+              : "Your local archive";
     const fields = [
       [
         archive.provider === "personal"
@@ -1335,7 +1352,24 @@
           : "R2 archive checked",
         formatTimestamp(fresh.checked_at),
       ],
-      ["Last collection", formatTimestamp(fresh.cloud_last_success_at)],
+      [
+        archive.provider === "personal"
+          ? "Usable recent summary"
+          : "Last collection",
+        formatTimestamp(fresh.cloud_last_success_at),
+      ],
+      ...(archive.provider === "personal"
+        ? [
+            [
+              "Last daily request completed",
+              formatTimestamp(fresh.last_daily_fetch_at),
+            ],
+            ["Latest watch sync", formatTimestamp(fresh.last_watch_sync_at)],
+            ["Pending jobs", fresh.pending_jobs ?? "Unknown"],
+            ["Collection errors", failed],
+            ["Daily responses", fresh.daily_dates ?? "Unknown"],
+          ]
+        : []),
       [
         "Collection age",
         isValue(fresh.cloud_success_age_hours)
@@ -1346,7 +1380,10 @@
         "Stored date range",
         `${prettyDay(archive.range.start)} – ${prettyDay(archive.range.end)}`,
       ],
-      ["Calendar dates indexed", number.format(archive.days.length)],
+      [
+        "Calendar dates indexed",
+        number.format(fresh.indexed_dates ?? archive.days.length),
+      ],
       [
         "Collection status",
         fresh.stale
@@ -1395,14 +1432,16 @@
     $("status").textContent = fresh.refresh_error
       ? `Refresh unavailable; showing cached data. ${fresh.refresh_error}`
       : fresh.stale
-        ? "The last collection is overdue. See collection details below for freshness and gaps."
-        : fresh.publication_stale
-          ? "The dashboard update is overdue. The last published view is shown below."
-          : fresh.cache_only
-            ? "Showing the stored local cache. Use Refresh from R2 to check for newer archive data."
-            : cloud
-              ? `Updated ${formatTimestamp(archive.delivery.published_at)} · Refresh loads the latest published dashboard.`
-              : `Archive checked ${formatTimestamp(fresh.checked_at)} · Latest stored day ${prettyDay(archive.range.end)}`;
+        ? "No recent usable daily summary. Check collection details for freshness and gaps."
+        : failed
+          ? `${failed} collection error(s) recorded. Check collection details below.`
+          : fresh.publication_stale
+            ? "The dashboard update is overdue. The last published view is shown below."
+            : fresh.cache_only
+              ? "Showing the stored local cache. Use Refresh from R2 to check for newer archive data."
+              : cloud
+                ? `Updated ${formatTimestamp(archive.delivery.published_at)} · Refresh loads the latest published dashboard.`
+                : `Archive checked ${formatTimestamp(fresh.checked_at)} · Latest stored day ${prettyDay(archive.range.end)}`;
   }
   function bindPlotTooltips() {
     document.querySelectorAll("[data-tip]").forEach((point) => {
@@ -1515,9 +1554,13 @@
       );
     return payload;
   }
-  async function loadData() {
+  async function loadData(full = false) {
+    if (loading) return false;
+    loading = true;
+    $("refresh").disabled = true;
+    $("load-history").disabled = true;
     try {
-      const response = await fetch("/api/data", {
+      const response = await fetch("/api/data?recent=1", {
         cache: "no-store",
         credentials: "same-origin",
       });
@@ -1529,6 +1572,31 @@
         await readResponse(response),
         response.headers.get("X-Dashboard-Served-At"),
       );
+      // Only an initial overview can use the recent subset. Keep a full
+      // view intact during refresh and never publish partially loaded history.
+      const needsHistory =
+        full || state.tab !== "overview" || (archive && !archive.before);
+      while (payload.before && needsHistory) {
+        const cursor = payload.before;
+        $("status").textContent =
+          `Loading history before ${prettyDay(cursor)}…`;
+        const page = await readResponse(
+          await fetch("/api/data?before=" + encodeURIComponent(cursor), {
+            cache: "no-store",
+            credentials: "same-origin",
+          }),
+        );
+        if (
+          !("before" in page) ||
+          (page.before && (!validDay(page.before) || page.before >= cursor))
+        )
+          throw new Error("Invalid archive page.");
+        payload.days.unshift(...page.days);
+        payload.activities.push(...page.activities);
+        payload.hourly.unshift(...page.hourly);
+        payload.fitness.unshift(...page.fitness);
+        payload.before = page.before;
+      }
       while (payload.provider === "personal" && payload.next) {
         const cursor = payload.next;
         const page = await readResponse(
@@ -1579,6 +1647,7 @@
       $("error-panel").hidden = true;
       renderFreshness();
       update();
+      return true;
     } catch (error) {
       if (archive) {
         $("status").className = "status-panel error";
@@ -1590,6 +1659,11 @@
         $("error-message").textContent = error.message;
         $("error-panel").hidden = false;
       }
+      return false;
+    } finally {
+      loading = false;
+      $("refresh").disabled = false;
+      $("load-history").disabled = false;
     }
   }
   async function refreshArchive() {
@@ -1603,7 +1677,8 @@
       "Checking the archive for the latest stored data…";
     try {
       if (
-        archive?.delivery?.mode !== "cloud" &&
+        archive &&
+        archive.delivery?.mode !== "cloud" &&
         archive?.provider !== "personal"
       )
         await readResponse(
@@ -1644,7 +1719,13 @@
       }),
     );
     document.querySelectorAll("[data-tab]").forEach((button) =>
-      button.addEventListener("click", () => {
+      button.addEventListener("click", async () => {
+        if (
+          archive.before &&
+          button.dataset.tab !== "overview" &&
+          !(await loadData(true))
+        )
+          return;
         state.tab = button.dataset.tab;
         update(false);
       }),
@@ -1738,7 +1819,8 @@
       coveragePage--;
       renderCoverage(rowsForSlice());
     });
-    $("retry").addEventListener("click", loadData);
+    $("retry").addEventListener("click", () => loadData());
+    $("load-history").addEventListener("click", () => loadData(true));
     $("export-csv").addEventListener("click", csvExport);
     $("close-detail").addEventListener("click", () => $("day-dialog").close());
     $("close-detail-panel").addEventListener("click", () => {

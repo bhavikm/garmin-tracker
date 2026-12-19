@@ -68,6 +68,7 @@ FILES = [
     "menubar/Tests/GarminStatsCoreTests/StatsTests.swift",
     "menubar/fixtures/demo.mjs",
     "docs/MENU_BAR.md",
+    "tests/metric-fixtures.json",
     "tests/test_personal_archive.py",
     "tests/test_personal_legacy.py",
     "LICENSE",

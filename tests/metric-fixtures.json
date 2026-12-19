@@ -1,0 +1,17 @@
+[
+  {
+    "daily": {"totalSteps": 0, "restingHeartRate": 52, "averageStressLevel": 0},
+    "sleep": {"sleepScores": {"overall": {"value": 76}}, "averageRespirationValue": 13, "averageRespiration": 17},
+    "expected": {"steps": 0, "resting_hr_bpm": 52, "stress": 0, "sleep_score": 76, "sleep_respiration": 13}
+  },
+  {
+    "daily": {"totalSteps": true, "restingHeartRate": 0, "averageStressLevel": 101},
+    "sleep": {"sleepScores": {"overall": {"value": -1}}, "averageRespirationValue": 0, "averageRespiration": 15},
+    "expected": {"steps": null, "resting_hr_bpm": null, "stress": null, "sleep_score": null, "sleep_respiration": 15}
+  },
+  {
+    "daily": {"totalSteps": 510, "averageStressLevel": null},
+    "sleep": {},
+    "expected": {"steps": 510, "resting_hr_bpm": null, "stress": null, "sleep_score": null, "sleep_respiration": null}
+  }
+]
