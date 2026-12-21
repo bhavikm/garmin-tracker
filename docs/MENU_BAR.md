@@ -9,13 +9,27 @@ numbers next to the clock and the full set in its menu:
 
 By default it shows **steps today**, **recent heart-rate average**, **Body Battery** and
 **last night's sleep score**. Sleep score pairs with Body Battery as a morning
-readiness check, so it is the fourth default. Click any stat in the menu to show or
+readiness check, so it is the fourth default. Click any stat under **Today** to show or
 hide it in the menu bar. You can also show resting heart rate, today's average stress,
 intensity minutes, active calories, floors climbed and distance.
 
 It is installed separately from the archive and dashboard, and works with or without them.
 For second-by-second heart rate, start a timed [live session](#live-heart-rate) from the watch's
 Bluetooth broadcast.
+
+## Yesterday
+
+The Yesterday row shows steps, average heart rate, sleep score and average stress.
+Open it for all ten stats. Choose **Yesterday → Edit quick view…** or
+**Settings → Yesterday quick view…** to pick up to five stats in the order you
+want to see them. Uncheck all to keep just the submenu. **Restore four defaults**
+resets this selection. Save applies the changes without changing today’s menu bar.
+
+Yesterday uses the previous local calendar day. Average heart rate is the mean
+of valid, distinct timestamped readings that day, including overnight. Gaps
+contribute no samples. Body Battery shows the daily high and sleep is the night
+ending on that date. A dash means a value is unavailable. Late uploads may
+change yesterday's figures. The menu bar continues to show today's stats.
 
 ## Screenshots
 
@@ -27,7 +41,7 @@ The app's numbers in the menu bar, next to the clock.
 
 <img src="images/menubar-menu.png" alt="Menu listing today's stats with usual ranges and 7-day trends" width="60%">
 
-The menu shows every stat with your usual 28-day range and a 7-day trend.
+This earlier menu shows the 28-day ranges and 7-day trends. The current menu adds Yesterday and groups preferences under Settings.
 
 <img src="images/menubar-status.png" alt="Status item in light and dark menu bars: with icons, with text, an error marker, no key set, and live heart rate">
 
@@ -52,7 +66,11 @@ directly. It uses the same read-only endpoints as `cloud_dashboard/personal/garm
 | --- | --- |
 | Daily summary and heart rate for today | Every refresh (default 10 minutes; choose 5–60). |
 | Last night's sleep | At most hourly, or every 15 minutes until a score exists. |
-| Yesterday's summary and heart rate | Hourly, only while today lacks a Body Battery value or heart-rate samples, or while the heart-rate window reaches back past midnight. |
+| Yesterday's summary and heart rate for recent readings | Hourly, only while today lacks a Body Battery value or heart-rate samples, or while the heart-rate window reaches back past midnight. |
+
+The history fetch also reads yesterday's heart-rate samples to calculate the daily
+average. It checks again after six hours for late uploads. It fetches no older
+heart-rate series. The same request limits apply.
 
 It refreshes again after the Mac wakes and when the date changes. A `429` pauses every
 request made with the key (refresh, sleep, yesterday and the history fetch) for Garmin's
@@ -62,7 +80,7 @@ for an hour; **Refresh now** retries that at once.
 The app writes nothing to the archive, Cloudflare, D1 or R2.
 
 Garmin only has readings up to the watch's last upload through Garmin Connect
-Mobile. The menu shows **Newest watch reading** so an old upload isn't mistaken for
+Mobile. The menu shows **Watch reading** so an old upload isn't mistaken for
 a current value. If an upload arrives late and the averaging window crosses
 midnight, the app includes the previous day's heart-rate samples even if its
 daily summary is unavailable.
@@ -73,7 +91,7 @@ daily summary is unavailable.
 | --- | --- |
 | Steps | `totalSteps` and `dailyStepGoal` for today. |
 | Heart rate | Mean of valid samples in the 15/30/60/120 minutes ending at the newest sample (not at the current time). |
-| Body Battery | `bodyBatteryMostRecentValue`, plus today's high/low in the menu. |
+| Body Battery | `bodyBatteryMostRecentValue`, plus today's high/low in the tooltip. |
 | Sleep score | Overall score for the night ending today, with duration. |
 | Resting HR | Garmin's resting heart rate and its 7-day average. |
 | Stress | Today's average and maximum so far. |
@@ -93,7 +111,8 @@ These are wearable estimates for personal awareness, not medical measurements.
 
 ## Your usual range and 7-day trend
 
-Under each stat the menu adds a second line comparing it with your own recent history:
+The second line shows recent history. Hover over a stat for the full reading,
+including details such as step goal, sleep duration and the longer comparison.
 
 ```text
 Resting heart rate   56 bpm · 7-day avg 54
@@ -126,7 +145,7 @@ days once, one request every 1.5 seconds, in the background after a refresh. Tha
 about 56 requests on first run. The last three days are fetched again until a fetch
 made a full day after the day ended, because late watch uploads can change them. A 429
 from either the menu bar refresh or the history fetch pauses both until Garmin's retry time.
-Only the numbers needed for baselines are kept, in
+Only the daily metrics and fetch times needed for the menu and baselines are kept in
 `~/Library/Application Support/Garmin Stats/history.json` (mode 600). Raw responses are not
 kept. The cache is tagged with a one-way hash of the key that fetched it and is never used
 with another key. Replacing or removing the key (from the menu, `--set-key` or
@@ -163,7 +182,7 @@ or quit the app. They are never saved.
 
 ### Floating window
 
-To keep live heart rate in view, turn on **Floating heart rate window → Show during live
+To keep live heart rate in view, turn on **Settings → Floating heart rate window → Show during live
 sessions**. During a session a small see-through window shows the current bpm in large
 type, your zone (when a max heart rate is set) and the chart. It
 never takes focus from the app you're using.
@@ -221,7 +240,7 @@ The installer:
    so the app opens at login, and starts it now.
 
 Use `menubar/install.sh --no-login` to skip the login item. You can toggle it later from
-the menu (**Open at login**). Rerun the installer to update; it replaces the app in place.
+the menu (**Settings → Open at login**). Rerun the installer to update; it replaces the app in place.
 
 On first launch the app asks for a Personal API key. Create one in
 [Garmin Connect → Personal API](https://connect.garmin.com/app/settings/personalApiToken),
@@ -246,11 +265,13 @@ revoke (create a new key in Garmin Connect to retire the old one).
 
 ## Customise
 
-Everything is in the menu:
+Choose **Settings** for preferences, including **Open at login**. Pinning today's
+stats, live sessions, Refresh now and Open dashboard remain in the main menu.
 
 | Menu item | Effect |
 | --- | --- |
-| Click a stat | Show or hide it in the menu bar; the menu always lists all stats. |
+| Yesterday quick view | Choose up to five stats independently of your menu bar. |
+| Click a stat under Today | Show or hide it in the menu bar; the menu always lists all stats. |
 | Heart rate average | Window for the average: 15, 30, 60 or 120 minutes. |
 | Refresh every | 5, 10, 15, 30 or 60 minutes. |
 | Show icons | SF Symbols, or short text labels (`Steps 8,412  HR 70 …`). |
@@ -276,9 +297,9 @@ the installer chose that location.
 
 | Symptom | Check |
 | --- | --- |
-| `Set key` in the menu bar | No key saved; open the menu and choose **Add Garmin API key…**. |
+| `Set key` in the menu bar | No key saved; choose **Settings → Add Garmin API key…**. |
 | `!` or ⚠︎ | The menu's second line has the error and retry time. |
-| Values look old | **Newest watch reading** in the menu; sync the watch with Garmin Connect Mobile. |
+| Values look old | **Watch reading** in the menu; sync the watch with Garmin Connect Mobile. |
 | Item missing on a notched MacBook | A crowded menu bar hides items behind the notch; show fewer stats or turn icons off. |
 | Not starting at login | `launchctl print gui/$(id -u)/org.garmin-tracker.menubar` |
 
@@ -320,6 +341,7 @@ floating window (frosted and clear; a translucent fill stands in for the on-scre
 | `GarminStatsCore/Stats.swift` | Stat catalogue, value validation, formatting and the heart-rate window. |
 | `GarminStatsCore/StatsService.swift` | Refresh budget, sleep/yesterday caching, back-off and stale-day handling. |
 | `GarminStatsCore/Preferences.swift`, `KeyStore.swift` | Saved choices and keychain access. |
+| `GarminStats/QuickView.swift`, `GarminStatsCore/MenuMetrics.swift` | Native menu layout, quick view editor and daily value formatting. |
 | `GarminStatsCore/History.swift` | Past-day cache, baselines, sparklines, unusual markers and the slow history fetcher. |
 | `GarminStatsCore/LiveHeartRate.swift` | Heart Rate Measurement parsing, the timed live-session state machine and session summary/zones. |
 | `GarminStats/LiveChartView.swift` | Session chart drawn inside the menu and the floating window. |

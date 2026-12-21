@@ -27,6 +27,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         transport: fixture ?? URLSessionTransport(), gate: gate,
         isKeyCurrent: { [usesKeychain = fixture == nil] key in !usesKeychain || KeyStore().stillHolds(key) })
     private var baselines: [StatKind: Baseline] = [:]
+    private var yesterday: (day: String, entry: HistoryDay)?
     private let keyStore = KeyStore()
     private var prefs = Preferences.load(AppController.defaults)
     private var state = ServiceState()
@@ -300,20 +301,30 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateHistory(key: String?) {
         guard let key, key == self.key, state.retryAt.map({ $0 <= Date() }) ?? true else { return }
         Task {
-            let changed = await history.update(key: key, today: calendarDay(Date()))
+            let changed = await history.update(key: key, today: calendarDay(Date())) { [weak self] day, entry in
+                await self?.receiveYesterday(day, entry: entry, key: key)
+            }
             guard key == self.key else { return }
             if changed { await updateBaselines(key: key) }
             render()
         }
     }
 
+    private func receiveYesterday(_ day: String, entry: HistoryDay, key: String) {
+        guard key == self.key, day == previousDay(calendarDay(Date())) else { return }
+        yesterday = (day, entry)
+    }
+
     private func updateBaselines(key: String?) async {
         guard key != nil else {
+            yesterday = nil
             baselines = [:]
             return
         }
         let days = await history.history(key: key)
+        guard key == self.key else { return }
         let today = calendarDay(Date())
+        yesterday = previousDay(today).flatMap { day in days[day].map { (day, $0) } }
         baselines = Dictionary(uniqueKeysWithValues: StatKind.allCases.map {
             ($0, Baseline.compute($0, history: days, today: today, timeZone: .current))
         })
@@ -381,11 +392,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let today = Date().formatted(.dateTime.weekday(.wide).day().month(.abbreviated))
-        menu.addItem(label("Garmin · \(today)", bold: true))
-        menu.addItem(label(statusLine()))
-        if let latest = state.snapshot?.latestHeartRateSample {
-            menu.addItem(label("Newest watch reading \(time(latest))"))
+        let now = Date()
+        let today = now.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+        menu.addItem(label("Garmin Stats · \(today)", bold: true))
+        let snapshot = state.snapshot.flatMap { $0.day == calendarDay(now) ? $0 : nil }
+        let watch = snapshot?.latestHeartRateSample.map { "Watch reading \(time($0))" }
+        if let watch, state.error == nil {
+            menu.addItem(label(statusLine() + " · " + watch))
+        } else {
+            menu.addItem(label(statusLine()))
+            if let watch { menu.addItem(label(watch)) }
         }
         if let status = liveStatus(), let live {
             let item = label(status)
@@ -410,22 +426,108 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
+        let builder = Self.builder(prefs)
+        if let day = previousDay(calendarDay(now)), let date = startOfDay(day) {
+            let entry = yesterday.flatMap {
+                $0.day == day && $0.entry.isComplete(day: day, timeZone: .current) ? $0.entry : nil
+            }
+            menu.addItem(yesterdayMenu(date: date, entry: entry, builder: builder))
+            menu.addItem(.separator())
+        }
+        menu.addItem(label("Today", bold: true))
         for kind in StatKind.allCases {
-            let reading = state.snapshot?.reading(kind)
-            let item = NSMenuItem(title: kind.title, action: #selector(toggleStat(_:)), keyEquivalent: "")
-            item.target = self
+            let reading = snapshot?.reading(kind)
+            let item = action(kind.title, #selector(toggleStat(_:)))
             item.representedObject = kind.rawValue
             item.state = prefs.shows(kind) ? .on : .off
             item.image = symbol(kind.symbol, size: 13)
-            let builder = Self.builder(prefs)
-            item.attributedTitle = statTitle(kind.title, reading?.detail ?? "—",
-                                             baseline: key == nil ? nil : builder.baselineText(kind, baselines[kind]))
-            item.toolTip = prefs.shows(kind) ? "Click to hide from the menu bar" : "Click to show in the menu bar"
+            let baseline = baselines[kind]
+            let range = builder.menuRange(kind, baseline)
+            let detail = reading?.detail ?? StatReading.missing
+            // Preserve explicit yesterday labels for fallback readings after midnight.
+            let subtitle = kind == .heartRate || (kind == .bodyBattery && detail.contains("yesterday"))
+                ? detail : range
+            let value = kind.withUnit(reading?.compact ?? StatReading.missing)
+            item.attributedTitle = MenuText.row(kind.title, value: value, subtitle: subtitle,
+                trend: range == nil ? nil : baseline.map { "7 d " + sparkline($0.recent) })
+            let hint = prefs.shows(kind) ? "Click to hide from the menu bar" : "Click to show in the menu bar"
+            item.toolTip = [detail, builder.baselineText(kind, baseline), hint].compactMap { $0 }.joined(separator: "\n")
+            item.setAccessibilityLabel("\(kind.title), \(detail)")
             menu.addItem(item)
         }
-        menu.addItem(label("Click a stat to show or hide it in the menu bar"))
+        menu.addItem(label("✓  Shown in today’s menu bar"))
         menu.addItem(.separator())
+        if liveAvailable { menu.addItem(liveMenu()) }
+        let refresh = action("Refresh now", #selector(refreshNow), key: "r")
+        refresh.image = symbol("arrow.clockwise", size: 13)
+        refresh.isEnabled = key != nil && !refreshing
+        menu.addItem(refresh)
+        if prefs.dashboardURL != nil {
+            let dashboard = action("Open dashboard", #selector(openDashboard), key: "d")
+            dashboard.image = symbol("rectangle.grid.2x2", size: 13)
+            menu.addItem(dashboard)
+        }
+        menu.addItem(settingsMenu())
+        menu.addItem(.separator())
+        menu.addItem(action("Quit Garmin Stats", #selector(quit), key: "q"))
+    }
 
+    private func yesterdayMenu(date: Date, entry: HistoryDay?, builder: SnapshotBuilder) -> NSMenuItem {
+        let day = date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+        let item = NSMenuItem(title: "Yesterday", action: nil, keyEquivalent: "")
+        item.image = symbol("calendar", size: 13)
+        let values = prefs.yesterdayStats.map { builder.dailyValue($0, entry: entry) }
+        item.attributedTitle = MenuText.quickView(date: day, stats: prefs.yesterdayStats, values: values)
+        let spoken = zip(prefs.yesterdayStats, values).map { "\($0.dailyTitle) \($1)" }
+        item.setAccessibilityLabel((["Yesterday", day] + spoken).joined(separator: ", "))
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        submenu.addItem(label("Yesterday · \(day)", bold: true))
+        if let entry {
+            submenu.addItem(label("Fetched \(time(entry.fetched))"))
+        } else {
+            submenu.addItem(label(key == nil ? "Add a Garmin API key in Settings" : "No history for this day yet"))
+        }
+        submenu.addItem(.separator())
+        for kind in StatKind.allCases {
+            let value = builder.dailyValue(kind, entry: entry)
+            let row = label("\(kind.dailyTitle)  \(value)")
+            row.attributedTitle = MenuText.row(kind.dailyTitle, value: value, width: 245)
+            row.image = symbol(kind.symbol, size: 13)
+            submenu.addItem(row)
+        }
+        submenu.addItem(.separator())
+        submenu.addItem(action("Edit quick view…", #selector(editQuickView)))
+        item.submenu = submenu
+        return item
+    }
+
+    @objc private func editQuickView() {
+        guard let selected = QuickViewEditor().run(prefs.yesterdayStats) else { return }
+        prefs.setYesterdayStats(selected)
+        savePreferences()
+    }
+
+    private func floatingSettings() -> NSMenuItem {
+        let item = NSMenuItem(title: "Floating heart rate window", action: nil, keyEquivalent: "")
+        item.image = symbol("macwindow.on.rectangle", size: 13)
+        item.submenu = floatingMenu()
+        return item
+    }
+
+    private func zonesSetting() -> NSMenuItem {
+        action(prefs.maxHeartRate.map { "Max heart rate for zones: \($0)…" }
+               ?? "Set max heart rate for zones…", #selector(promptForMaxHeartRate))
+    }
+
+    private func settingsMenu() -> NSMenuItem {
+        let item = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
+        item.image = symbol("gearshape", size: 13)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.addItem(label("Menu bar", bold: true))
+        let count = "\(prefs.yesterdayStats.count) of \(Preferences.quickViewLimit)"
+        menu.addItem(action("Yesterday quick view (\(count))…", #selector(editQuickView)))
         menu.addItem(choiceMenu("Heart rate average", Preferences.heartRateWindows,
                                 prefs.heartRateWindowMinutes, #selector(setWindow(_:))))
         menu.addItem(choiceMenu("Refresh every", Preferences.refreshIntervals,
@@ -440,18 +542,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
 
         if liveAvailable {
-            menu.addItem(liveMenu())
-            let floatingItem = NSMenuItem(title: "Floating heart rate window", action: nil, keyEquivalent: "")
-            floatingItem.image = symbol("macwindow.on.rectangle", size: 13)
-            floatingItem.submenu = floatingMenu()
-            menu.addItem(floatingItem)
+            menu.addItem(label("Live sessions", bold: true))
+            menu.addItem(floatingSettings())
+            menu.addItem(zonesSetting())
+            menu.addItem(.separator())
         }
-        let refresh = action("Refresh now", #selector(refreshNow), key: "r")
-        refresh.isEnabled = key != nil && !refreshing
-        menu.addItem(refresh)
-        if prefs.dashboardURL != nil {
-            menu.addItem(action("Open dashboard", #selector(openDashboard), key: "d"))
-        }
+        menu.addItem(label("Connections", bold: true))
         menu.addItem(action(prefs.dashboardURL == nil ? "Set dashboard address…" : "Change dashboard address…",
                             #selector(promptForDashboard)))
         // Fixture mode never offers to change the real key in the keychain.
@@ -461,12 +557,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if key != nil { menu.addItem(action("Remove Garmin API key", #selector(removeKey))) }
         }
         if Bundle.main.bundleIdentifier != nil {
+            menu.addItem(.separator())
             let login = action("Open at login", #selector(toggleLogin))
             login.state = LoginItem.isEnabled ? .on : .off
             menu.addItem(login)
         }
-        menu.addItem(.separator())
-        menu.addItem(action("Quit Garmin Stats", #selector(quit), key: "q"))
+        item.submenu = menu
+        return item
     }
 
     private func liveMenu() -> NSMenuItem {
@@ -485,8 +582,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             submenu.addItem(choice)
         }
         submenu.addItem(.separator())
-        submenu.addItem(action(prefs.maxHeartRate.map { "Max heart rate for zones: \($0)…" }
-                                   ?? "Set max heart rate for zones…", #selector(promptForMaxHeartRate)))
+        submenu.addItem(floatingSettings())
+        submenu.addItem(zonesSetting())
         item.submenu = submenu
         return item
     }
@@ -531,25 +628,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         item.submenu = submenu
         return item
-    }
-
-    private func statTitle(_ title: String, _ detail: String, baseline: String?) -> NSAttributedString {
-        let style = NSMutableParagraphStyle()
-        style.tabStops = [NSTextTab(textAlignment: .left, location: 170)]
-        let text = NSMutableAttributedString(string: title + "\t", attributes: [
-            .font: NSFont.menuFont(ofSize: 0), .paragraphStyle: style,
-        ])
-        text.append(NSAttributedString(string: detail, attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular),
-            .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: style,
-        ]))
-        if let baseline {
-            text.append(NSAttributedString(string: "\n\t" + baseline, attributes: [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular),
-                .foregroundColor: NSColor.tertiaryLabelColor, .paragraphStyle: style,
-            ]))
-        }
-        return text
     }
 
     private func time(_ date: Date) -> String {
@@ -666,6 +744,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// its history (it may be another account's) and its rate-limit pause.
     private func useKey(_ newKey: String?) {
         key = newKey
+        yesterday = nil
         baselines = [:]
         let builder = Self.builder(prefs)
         Task {
@@ -709,6 +788,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func removeKey() {
         guard fixture == nil else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Remove the Garmin API key?"
+        alert.informativeText = "This clears the menu bar app’s saved key and cached history on this Mac."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Remove").hasDestructiveAction = true
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
         guard keyStore.delete() else {
             inform("The key couldn't be removed from the keychain. Open Keychain Access and delete "
                    + "“Garmin Stats menu bar”, or try again.")

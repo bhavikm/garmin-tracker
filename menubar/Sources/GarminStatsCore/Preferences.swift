@@ -15,6 +15,15 @@ public struct Preferences: Equatable, Sendable {
 
     /// Stats shown in the menu bar, always in `StatKind.allCases` order.
     public private(set) var barStats: [StatKind] = StatKind.defaults
+    public static let quickViewLimit = 5
+    public static let quickViewDefaults: [StatKind] = [.steps, .heartRate, .sleepScore, .stress]
+    /// Independent of the status item. New choices are appended, in selection order.
+    public private(set) var yesterdayStats = quickViewDefaults
+
+    public mutating func setYesterdayStats(_ stats: [StatKind]) {
+        var seen = Set<StatKind>()
+        yesterdayStats = Array(stats.filter { seen.insert($0).inserted }.prefix(Self.quickViewLimit))
+    }
     public var heartRateWindowMinutes = 30
     public var refreshMinutes = 10
     public var showIcons = true
@@ -48,6 +57,9 @@ public struct Preferences: Equatable, Sendable {
               let stored = try? JSONDecoder().decode(Stored.self, from: data)
         else { return Preferences() }
         var prefs = Preferences()
+        if let stats = stored.yesterdayStats {
+            prefs.setYesterdayStats(stats.compactMap(StatKind.init(rawValue:)))
+        }
         if let stats = stored.barStats {
             // Ignore names from newer or older versions instead of discarding the selection.
             let known = Set(stats.compactMap(StatKind.init(rawValue:)))
@@ -72,6 +84,7 @@ public struct Preferences: Equatable, Sendable {
 
     public func save(_ defaults: UserDefaults) {
         let stored = Stored(barStats: barStats.map(\.rawValue),
+                            yesterdayStats: yesterdayStats.map(\.rawValue),
                             heartRateWindowMinutes: heartRateWindowMinutes,
                             refreshMinutes: refreshMinutes, showIcons: showIcons,
                             markUnusual: markUnusual, maxHeartRate: maxHeartRate,
@@ -92,6 +105,7 @@ public struct Preferences: Equatable, Sendable {
 
     private struct Stored: Codable {
         var barStats: [String]?
+        var yesterdayStats: [String]?
         var heartRateWindowMinutes: Int?
         var refreshMinutes: Int?
         var showIcons: Bool?

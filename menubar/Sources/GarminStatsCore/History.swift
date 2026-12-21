@@ -54,6 +54,24 @@ public struct DayMetrics: Codable, Equatable, Sendable {
 public struct HistoryDay: Codable, Equatable, Sendable {
     public var fetched: Date
     public var metrics: DayMetrics
+    // Separate from the rolling heart-rate stat, which has no daily baseline.
+    public var averageHeartRate: Double?
+    var heartRateFetched: Date?
+
+    public func isComplete(day: String, timeZone: TimeZone) -> Bool {
+        guard let end = endOfDay(day, timeZone: timeZone) else { return false }
+        return fetched > end
+    }
+
+    static func average(_ payload: JSONObject?, day: String, timeZone: TimeZone) -> Double? {
+        guard let start = startOfDay(day, timeZone: timeZone),
+              let interval = gregorian(timeZone).dateInterval(of: .day, for: start) else { return nil }
+        var seen = Set<Date>()
+        let values = SnapshotBuilder.samples(payload).filter {
+            $0.0 >= interval.start && $0.0 < interval.end && seen.insert($0.0).inserted
+        }.map(\.1)
+        return values.isEmpty ? nil : values.reduce(0, +) / Double(values.count)
+    }
 }
 
 /// Private on-disk cache of past days, so history is fetched once rather than daily.
@@ -143,8 +161,7 @@ public struct Baseline: Equatable, Sendable {
             day = earlier
         }
         func complete(_ day: String) -> Double? {
-            guard let entry = history[day], let end = endOfDay(day, timeZone: timeZone),
-                  entry.fetched > end else { return nil } // fetched before the day ended: partial
+            guard let entry = history[day], entry.isComplete(day: day, timeZone: timeZone) else { return nil }
             return entry.metrics.value(kind)
         }
         let values = days.compactMap(complete).sorted()
@@ -250,7 +267,8 @@ public actor HistoryService {
     /// a 429 sets `retryAt`. Returns true when anything changed.
     @discardableResult
     public func update(key: String?, today: String, now: Date = Date(),
-                       timeZone: TimeZone = .current) async -> Bool {
+                       timeZone: TimeZone = .current,
+                       onYesterday: (@Sendable (String, HistoryDay) async -> Void)? = nil) async -> Bool {
         guard let key, runningGeneration != generation else { return false }
         let tag = Self.owner(of: key)
         if owner != tag {
@@ -272,18 +290,57 @@ public actor HistoryService {
         }
         guard let client else { return false }
         var changed = false
-        for day in Self.due(days, today: today, now: now, timeZone: timeZone) {
+        // Only the app asks for yesterday's HR. Upgrade existing caches without
+        // fetching summaries again or backfilling an entire month of HR samples.
+        let yesterday = previousDay(today, timeZone: timeZone)
+        let summaries = Self.due(days, today: today, now: now, timeZone: timeZone)
+        var pending = summaries
+        var needsHR = false
+        if onYesterday != nil, let yesterday, let end = endOfDay(yesterday, timeZone: timeZone), now > end {
+            needsHR = days[yesterday]?.heartRateFetched.map {
+                $0 <= end || now.timeIntervalSince($0) >= Self.resettleAfter
+            } ?? true
+            if needsHR, pending.first != yesterday { pending.insert(yesterday, at: 0) }
+        }
+        for day in pending {
             do {
-                let daily = try await client.read(.daily, day: day)
-                guard generation == started else { return false }
-                try await Task.sleep(for: pause)
-                guard generation == started else { return false }
-                let sleep = try await client.read(.sleep, day: day)
-                guard generation == started else { return false }
-                // `now` is when this update started: conservative for the partial-day check.
-                days[day] = HistoryDay(fetched: now,
-                                       metrics: DayMetrics(daily: parseObject(daily), sleep: parseObject(sleep)))
-                changed = true
+                if summaries.contains(day) {
+                    let daily = try await client.read(.daily, day: day)
+                    guard generation == started else { return false }
+                    try await Task.sleep(for: pause)
+                    guard generation == started else { return false }
+                    let sleep = try await client.read(.sleep, day: day)
+                    guard generation == started else { return false }
+                    let metrics = DayMetrics(daily: parseObject(daily), sleep: parseObject(sleep))
+                    days[day] = HistoryDay(fetched: now, metrics: metrics,
+                                           averageHeartRate: days[day]?.averageHeartRate,
+                                           heartRateFetched: days[day]?.heartRateFetched)
+                    changed = true
+                }
+                if day == yesterday, let onYesterday {
+                    if needsHR {
+                        if summaries.contains(day) { try await Task.sleep(for: pause) }
+                        guard generation == started else { return false }
+                        do {
+                            let data = try await client.read(.heartRate, day: day)
+                            guard generation == started else { return false }
+                            days[day]?.averageHeartRate = HistoryDay.average(parseObject(data), day: day, timeZone: timeZone)
+                            days[day]?.heartRateFetched = now
+                            changed = true
+                        } catch let error as GarminError {
+                            // The summary is still useful when the optional average fails.
+                            switch error {
+                            case .network, .http, .invalidResponse: break
+                            default: throw error
+                            }
+                        }
+                    }
+                    guard generation == started else { return false }
+                    if let entry = days[day] {
+                        guard isKeyCurrent(key) else { reset(); return false }
+                        await onYesterday(day, entry)
+                    }
+                }
                 try await Task.sleep(for: pause)
                 guard generation == started else { return false }
             } catch GarminError.rateLimited {

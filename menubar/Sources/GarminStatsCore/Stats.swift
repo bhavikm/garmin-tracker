@@ -245,22 +245,23 @@ public struct SnapshotBuilder {
         var endsYesterday = false
     }
 
+    static func samples(_ payload: JSONObject?) -> [(Date, Double)] {
+        (payload?["heartRateValues"] as? [Any] ?? []).compactMap { row in
+            guard let pair = row as? [Any], pair.count > 1,
+                  let ms = number(pair[0], minimum: 1), let bpm = number(pair[1], minimum: 1, maximum: 300)
+            else { return nil }
+            return (Date(timeIntervalSince1970: ms / 1000), bpm)
+        }
+    }
+
     /// Average of valid samples in the window ending at the newest sample (not at "now"):
     /// Garmin only has readings up to the watch's last upload. Yesterday's samples count
     /// where the window reaches back past midnight.
     func heartRateAverage(_ payload: JSONObject?, previous: JSONObject? = nil, now: Date) -> HeartRateWindow {
         let skew: TimeInterval = 5 * 60
-        func samples(_ payload: JSONObject?) -> [(Date, Double)] {
-            (payload?["heartRateValues"] as? [Any] ?? []).compactMap { row in
-                guard let pair = row as? [Any], pair.count > 1,
-                      let ms = number(pair[0], minimum: 1), let bpm = number(pair[1], minimum: 1, maximum: 300)
-                else { return nil }
-                let time = Date(timeIntervalSince1970: ms / 1000)
-                return time <= now.addingTimeInterval(skew) ? (time, bpm) : nil
-            }
-        }
-        let today = samples(payload)
-        let all = today + samples(previous)
+        let cutoff = now.addingTimeInterval(skew)
+        let today = Self.samples(payload).filter { $0.0 <= cutoff }
+        let all = today + Self.samples(previous).filter { $0.0 <= cutoff }
         guard let last = all.max(by: { $0.0 < $1.0 }) else { return HeartRateWindow() }
         let start = last.0.addingTimeInterval(-Double(heartRateWindowMinutes) * 60)
         // Each timestamp once, even if both days' records include it.
