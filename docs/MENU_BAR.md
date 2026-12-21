@@ -63,7 +63,9 @@ The app writes nothing to the archive, Cloudflare, D1 or R2.
 
 Garmin only has readings up to the watch's last upload through Garmin Connect
 Mobile. The menu shows **Newest watch reading** so an old upload isn't mistaken for
-a current value.
+a current value. If an upload arrives late and the averaging window crosses
+midnight, the app includes the previous day's heart-rate samples even if its
+daily summary is unavailable.
 
 ### What each value means
 

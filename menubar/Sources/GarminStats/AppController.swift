@@ -567,12 +567,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func setWindow(_ sender: NSMenuItem) {
+        let oldBuilder = Self.builder(prefs)
         prefs.heartRateWindowMinutes = sender.tag
         savePreferences()
         let builder = Self.builder(prefs)
+        let needsRefresh = state.snapshot.map {
+            builder.needsPreviousDay($0) && !oldBuilder.needsPreviousDay($0)
+        } ?? false
         Task {
             state = await service.rebuild(builder: builder)
             render()
+            if needsRefresh { refresh() }
         }
     }
 

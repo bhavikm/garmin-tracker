@@ -391,3 +391,23 @@ final class TestClock: @unchecked Sendable {
     #expect(!StatsService.hasSleepScore(Data("{}".utf8)))
     #expect(StatsService.hasSleepScore(Data(#"{"sleepScores":{"overall":{"value":0}}}"#.utf8)))
 }
+
+@Test func delayedUploadUsesSampleWindowAcrossMidnight() async {
+    // 00:45 Melbourne. The latest upload ends at 00:05, not at wall clock time.
+    let now = ISO8601DateFormatter().date(from: "2026-11-26T13:45:00Z")!
+    let midnight = Int((now.timeIntervalSince1970 - 45 * 60) * 1000)
+    let fake = FakeTransport([
+        tokenPath: [.init(status: 200, body: "fixture")],
+        "calendarDate=2026-11-27": [.init(status: 200, body: #"{"bodyBatteryMostRecentValue":70}"#)],
+        "calendarDate=2026-11-26": [.init(status: 503, body: "")],
+        "dailyHeartRate?date=2026-11-27": [.init(status: 200, body: #"{"heartRateValues":[[\#(midnight+300000),100]]}"#)],
+        "dailyHeartRate?date=2026-11-26": [.init(status: 200, body: #"{"heartRateValues":[[\#(midnight-300000),60]]}"#)],
+        "dailySleep": [.init(status: 204, body: "")],
+    ])
+    let service = StatsService(transport: fake)
+    let state = await service.refresh(key: "fixture", builder: builder(), now: now)
+    let next = await service.refresh(key: "fixture", builder: builder(), now: now.addingTimeInterval(300))
+    #expect(next.snapshot?.reading(.heartRate).value == 80)
+    #expect(fake.count("dailyHeartRate?date=2026-11-26") == 1)
+    #expect(state.snapshot?.reading(.heartRate).value == 80)
+}

@@ -231,6 +231,12 @@ public struct SnapshotBuilder {
         return Snapshot(day: day, builtAt: now, readings: readings, latestHeartRateSample: hr.end)
     }
 
+    public func needsPreviousDay(_ snapshot: Snapshot) -> Bool {
+        guard let end = snapshot.latestHeartRateSample else { return false }
+        let start = end.addingTimeInterval(-Double(heartRateWindowMinutes) * 60)
+        return calendarDay(start, timeZone: timeZone) < snapshot.day
+    }
+
     struct HeartRateWindow {
         var average: Double?
         var latest: Double?

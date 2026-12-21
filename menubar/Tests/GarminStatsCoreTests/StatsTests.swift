@@ -150,3 +150,19 @@ func json(_ text: String) -> JSONObject { parseObject(Data(text.utf8))! }
     #expect(fallback.reading(.heartRate).value == 65)
     #expect(fallback.reading(.heartRate).detail.contains("yesterday"))
 }
+
+@Test func sharedArchiveMetrics() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let data = try Data(contentsOf: root.appendingPathComponent("tests/metric-fixtures.json"))
+    let fixtures = try #require(JSONSerialization.jsonObject(with: data) as? [JSONObject])
+    for fixture in fixtures {
+        let expected = try #require(fixture["expected"] as? JSONObject)
+        let snapshot = builder().build(day: "2026-10-01", daily: fixture["daily"] as? JSONObject,
+                                       heartRate: nil, sleep: fixture["sleep"] as? JSONObject, now: Date())
+        for (stat, key) in [(StatKind.steps, "steps"), (.restingHeartRate, "resting_hr_bpm"),
+                            (.stress, "stress"), (.sleepScore, "sleep_score")] {
+            #expect(snapshot.reading(stat).value == (expected[key] as? Double))
+        }
+    }
+}

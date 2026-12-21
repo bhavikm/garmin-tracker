@@ -22,7 +22,9 @@ public actor StatsService {
     private let gate: RateLimitGate
     private var state = ServiceState()
     private var sleepCache: (day: String, fetched: Date, data: Data?)?
-    private var previousCache: (day: String, fetched: Date, daily: Data?, heartRate: Data?)?
+    private typealias Previous = (day: String, fetched: Date, data: Data?)
+    private var previousDaily: Previous?
+    private var previousHR: Previous?
     private var lastRaw: (day: String, daily: Data?, heartRate: Data?, sleep: Data?, at: Date,
                           previousDaily: Data?, previousHeartRate: Data?)?
     /// Bumped by `reset()`; a refresh started under an older generation discards its results.
@@ -43,7 +45,8 @@ public actor StatsService {
         client = nil
         clientKey = nil
         sleepCache = nil
-        previousCache = nil
+        previousDaily = nil
+        previousHR = nil
         lastRaw = nil
         state = ServiceState()
     }
@@ -97,33 +100,40 @@ public actor StatsService {
             }
 
             var previous: (daily: Data?, heartRate: Data?) = (nil, nil)
-            var newPrevious = previousCache
+            var newDaily = previousDaily, newHR = previousHR
             let probe = builder.build(day: day, daily: parseObject(dailyData),
                                       heartRate: parseObject(heartRateData), sleep: nil, now: now)
-            // Shortly after midnight the heart-rate window also reaches back into yesterday.
-            let windowStart = now.addingTimeInterval(-Double(builder.heartRateWindowMinutes) * 60)
-            let windowCrossesMidnight = calendarDay(windowStart, timeZone: builder.timeZone) != day
+            // Watch uploads can lag. Use the same anchor as heartRateAverage.
+            let windowCrossesMidnight = builder.needsPreviousDay(probe)
             if probe.reading(.heartRate).value == nil || probe.reading(.bodyBattery).value == nil
                 || windowCrossesMidnight,
                let yesterday = previousDay(day, timeZone: builder.timeZone) {
-                if let cache = previousCache, cache.day == yesterday,
-                   now.timeIntervalSince(cache.fetched) < Self.sleepInterval {
-                    previous = (cache.daily, cache.heartRate)
-                } else {
-                    async let pd = Self.capture { try await client.read(.daily, day: yesterday) }
-                    async let ph = Self.capture { try await client.read(.heartRate, day: yesterday) }
-                    do {
-                        previous = try Self.both(await pd, await ph)
-                        newPrevious = (yesterday, now, previous.daily, previous.heartRate)
-                    } catch {
+                func fresh(_ cache: Previous?) -> Bool {
+                    guard let cache else { return false }
+                    return cache.day == yesterday && now.timeIntervalSince(cache.fetched) < Self.sleepInterval
+                }
+                // Keep each successful response, even when the other endpoint fails.
+                if limit == nil, !fresh(newHR) {
+                    switch await Self.capture({ try await client.read(.heartRate, day: yesterday) }) {
+                    case .success(let data): newHR = (yesterday, now, data)
+                    case .failure(let error):
                         if let wait = Self.rateLimit(error) { limit = max(limit ?? 0, wait) }
                     }
                 }
+                if limit == nil, !fresh(newDaily) {
+                    switch await Self.capture({ try await client.read(.daily, day: yesterday) }) {
+                    case .success(let data): newDaily = (yesterday, now, data)
+                    case .failure(let error):
+                        if let wait = Self.rateLimit(error) { limit = max(limit ?? 0, wait) }
+                    }
+                }
+                previous = (fresh(newDaily) ? newDaily?.data : nil, fresh(newHR) ? newHR?.data : nil)
             }
 
             guard started == generation else { return state } // key changed meanwhile
             sleepCache = newSleep
-            previousCache = newPrevious
+            previousDaily = newDaily
+            previousHR = newHR
             let sleepData = sleepCache?.day == day ? sleepCache?.data : nil
             lastRaw = (day, dailyData, heartRateData, sleepData, now, previous.daily, previous.heartRate)
             state.snapshot = build(builder)
