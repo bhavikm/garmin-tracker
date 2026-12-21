@@ -13,6 +13,12 @@ readiness check, so it is the fourth default. Click any stat under **Today** to 
 hide it in the menu bar. You can also show resting heart rate, today's average stress,
 intensity minutes, active calories, floors climbed and distance.
 
+On a MacBook with a notch, Garmin Stats adjusts to the space available on the
+right. It tightens spacing, then reduces text size, then temporarily shows
+fewer stats or a heart icon. Your saved choices return when space allows.
+To open the menu even when the icon is hidden, launch **Garmin Stats** again
+from Spotlight or Applications while it is running. The menu opens at the pointer.
+
 It is installed separately from the archive and dashboard, and works with or without them.
 For second-by-second heart rate, start a timed [live session](#live-heart-rate) from the watch's
 Bluetooth broadcast.
@@ -300,7 +306,7 @@ the installer chose that location.
 | `Set key` in the menu bar | No key saved; choose **Settings → Add Garmin API key…**. |
 | `!` or ⚠︎ | The menu's second line has the error and retry time. |
 | Values look old | **Watch reading** in the menu; sync the watch with Garmin Connect Mobile. |
-| Item missing on a notched MacBook | A crowded menu bar hides items behind the notch; show fewer stats or turn icons off. |
+| Item missing on a notched MacBook | Press ⌘Space, type Garmin Stats and press Return to reopen its menu. Click a checked stat under Today to unpin it. |
 | Not starting at login | `launchctl print gui/$(id -u)/org.garmin-tracker.menubar` |
 
 ## Uninstall

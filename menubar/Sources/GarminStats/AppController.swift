@@ -33,6 +33,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var state = ServiceState()
     private var key: String?
     private var ticker: Timer?
+    private var layoutCheck: Task<Void, Never>?
     private var refreshing = false
     /// A refresh requested while one was running (e.g. a new key); runs when it finishes.
     private var pendingRefresh: Bool?
@@ -63,6 +64,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.autoenablesItems = false
         statusItem.menu = menu
         statusItem.button?.imagePosition = .imageOnly
+        let center = NotificationCenter.default
+        if let window = statusItem.button?.window {
+            for name in [NSWindow.didMoveNotification, NSWindow.didChangeOcclusionStateNotification] {
+                center.addObserver(self, selector: #selector(scheduleLayoutCheck), name: name, object: window)
+            }
+        }
+        center.addObserver(self, selector: #selector(scheduleLayoutCheck),
+                           name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        scheduleLayoutCheck()
         key = fixture == nil ? keyStore.read() : "fixture"
         render()
         // A minute tick covers the refresh interval, day changes and missed timers during sleep.
@@ -332,11 +342,48 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Menu bar
 
+    /// A second launch from Spotlight or Finder should always give access to
+    /// Settings, even if there isn't space for a single icon.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard sender.modalWindow == nil, let menu = statusItem.menu else { return true }
+        DispatchQueue.main.async {
+            menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        }
+        return false
+    }
+
+    @objc private func scheduleLayoutCheck() {
+        layoutCheck?.cancel()
+        layoutCheck = Task { [weak self] in
+            // Wait for WindowServer to place the item after a resize or a display change.
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            self?.render()
+        }
+    }
+
+    private func imageBudget(_ button: NSStatusBarButton) -> CGFloat? {
+        guard let window = button.window, let screen = window.screen,
+              let safeArea = screen.auxiliaryTopRightArea, window.windowNumber > 0 else { return nil }
+        // AppKit reports a placeholder frame for a hidden item. Ask WindowServer
+        // for just our own window's actual bounds. Its array takes raw window IDs.
+        var id = UnsafeRawPointer(bitPattern: window.windowNumber)
+        guard let ids = CFArrayCreate(nil, &id, 1, nil),
+              let info = CGWindowListCreateDescriptionFromArray(ids) as? [[String: Any]],
+              let bounds = info.first?[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds),
+              frame.maxX > screen.frame.minX, frame.maxX <= screen.frame.maxX + 2 else { return nil }
+        return StatusLayout.imageBudget(rightEdge: frame.maxX, safeLeft: safeArea.minX)
+    }
+
     private func render() {
         guard let button = statusItem.button else { return }
         let segments = Self.segments(prefs: prefs, state: state, hasKey: key != nil,
                                      live: live, now: Date(), baselines: baselines)
-        button.image = StatusImage.make(segments)
+        let image = StatusImage.fitting(segments, budget: imageBudget(button))
+        let resized = button.image?.size.width != image.size.width
+        button.image = image
+        if resized { scheduleLayoutCheck() }
         let summary = segments.map(\.1).joined(separator: ", ")
         button.setAccessibilityLabel("Garmin stats: " + summary)
         button.toolTip = tooltip()
@@ -861,11 +908,32 @@ extension NSFont {
 /// in light, dark and highlighted states.
 enum StatusImage {
     static func make(_ segments: [(String?, String)]) -> NSImage {
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        draw(segments, segmentGap: 9, iconGap: 3, size: 13)
+    }
+
+    static func fitting(_ segments: [(String?, String)], budget: CGFloat?) -> NSImage {
+        let normal = make(segments)
+        guard let budget, normal.size.width > budget else { return normal }
+        let tight = draw(segments, segmentGap: 5, iconGap: 2, size: 13)
+        if tight.size.width <= budget { return tight }
+        var remaining = segments
+        while !remaining.isEmpty {
+            for size: CGFloat in [12, 11.5, 11] {
+                let small = draw(remaining, segmentGap: 4, iconGap: 1, size: size)
+                if small.size.width <= budget { return small }
+            }
+            remaining = StatusLayout.reduced(remaining, liveSymbol: AppController.liveSymbol)
+        }
+        return make([("heart.text.square", "")])
+    }
+
+    private static func draw(_ segments: [(String?, String)], segmentGap: CGFloat,
+                             iconGap: CGFloat, size: CGFloat) -> NSImage {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .medium)
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
-        let height: CGFloat = 18, iconGap: CGFloat = 3, segmentGap: CGFloat = 9
+        let height: CGFloat = 18
         var parts: [(NSImage?, NSAttributedString)] = segments.map { name, text in
-            (name.flatMap { symbol($0, size: 12) }, NSAttributedString(string: text, attributes: attributes))
+            (name.flatMap { symbol($0, size: size - 1) }, NSAttributedString(string: text, attributes: attributes))
         }
         if parts.isEmpty { parts = [(symbol("heart.text.square", size: 12), NSAttributedString())] }
         let width = parts.enumerated().reduce(CGFloat(0)) { total, entry in
