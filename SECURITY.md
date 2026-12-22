@@ -16,7 +16,7 @@ dashboard issues.
 ## Scope
 
 In scope: anything that could expose archived data or credentials, bypass the
-Cloudflare Access owner check, make a shared ZIP include private files, or let a
+Cloudflare Access owner check, get private files committed to the repository, or let a
 local dashboard be reached from another host or origin.
 
 Out of scope: issues in Garmin's or Cloudflare's own services, and setups that disable

@@ -231,7 +231,7 @@ Requirements: macOS 13 or later to run. Building needs Swift 5.10 or later: Xcod
 (which needs macOS 13.5+) or its Command Line Tools (`xcode-select --install`). The
 installer checks the version. No admin password or Apple developer account is needed.
 
-From the repository or extracted source ZIP:
+From the repository:
 
 ```sh
 menubar/install.sh

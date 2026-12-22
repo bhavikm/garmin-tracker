@@ -11,7 +11,8 @@ export async function drainDaily(env, options, wait = sleep) {
       if (result.status === "done" || result.status === "superseded") continue;
     } catch (error) {
       // Only swallow failures for which runOne has durably recorded a retry.
-      if (!(error instanceof DeferredJobError)) throw error;
+      // Stop when the disk is failing, since nothing else could be saved either.
+      if (!(error instanceof DeferredJobError) || error.storage) throw error;
       console.error(error.message);
       continue;
     }

@@ -38,24 +38,18 @@ jobs:
       - name: Demo builds from synthetic data
         run: GARMIN_DEMO_DIR="$RUNNER_TEMP/demo" GARMIN_DEMO_DAYS=60 node cloud_dashboard/personal/demo.js build
 
-  package:
+  private-files:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Build the shareable source ZIP
-        run: python3 package_personal.py "$RUNNER_TEMP/garmin-tracker.zip"
-      - name: ZIP contains no private files
+      - name: No private files are committed
         run: |
-          python3 - "$RUNNER_TEMP/garmin-tracker.zip" <<'PY'
-          import re, sys, zipfile
-          names = zipfile.ZipFile(sys.argv[1]).namelist()
-          bad = [n for n in names if re.search(r"(^|/)(data/|\.env$|.*\.(sqlite|db|fit)$|.*local\.json$)", n)]
-          assert not bad, bad
-          print(len(names), "files, no private paths")
-          PY
+          # Anything .gitignore covers is private or generated.
+          files=$(git ls-files --cached --ignored --exclude-standard)
+          if [ -n "$files" ]; then
+            printf 'Ignored files are committed:\n%s\n' "$files" >&2
+            exit 1
+          fi
 
   menubar:
     runs-on: macos-15

@@ -7,7 +7,9 @@ screenshots use the made-up demo data (`npm --prefix cloud_dashboard run demo`).
 
 ![Tiles for steps, resting heart rate, stress, sleep, HRV, Body Battery and breathing, each with 7- and 28-day averages](images/dashboard-overview.png)
 
-Yesterday's numbers, each with 7- and 28-day averages and a 7-day trend. Select a tile
+**Last night** shows the newest sleep duration, sleep score and overnight HRV beside your
+28-day averages, once your watch has synced and collection has run that morning. Below it
+are yesterday's numbers, each with 7- and 28-day averages and a 7-day trend. Select a tile
 to open its detail.
 
 ## Metric detail

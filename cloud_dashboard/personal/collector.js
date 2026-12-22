@@ -4,29 +4,65 @@ import {
   streams,
   validDay,
   garminClient,
+  localHour,
+  NoActivityFile,
 } from "./garmin.js";
 import { project } from "./projection.js";
 
 export const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
-async function seedDates(db, days, cycle) {
+async function seedDates(db, days, cycle, again = false) {
   // One D1 statement reserves all endpoint/date pairs for a cycle. This keeps
   // first-run setup within the Free subrequest budget as well as the CPU budget.
+  // Each cycle fetches a date once. `again` also requeues dates it already finished.
   const slots = (values) => values.map(() => "(?)").join(",");
   await stmt(
     db,
     `WITH days(day) AS (VALUES ${slots(days)}), streams(kind) AS (VALUES ${slots(streams)})
     INSERT INTO jobs(kind,key,cycle) SELECT kind,day,? FROM streams CROSS JOIN days WHERE true
     ON CONFLICT(kind,key) DO UPDATE SET cycle=excluded.cycle,done=0,attempts=0,error=NULL,available=0
-    WHERE jobs.done=1 AND jobs.cycle < excluded.cycle`,
+    WHERE jobs.done=1 AND (jobs.cycle < excluded.cycle OR ?)`,
     ...days,
     ...streams,
     cycle,
+    Number(again),
   ).run();
 }
-export async function seed(db, day, cycle) {
+export async function seed(db, day, cycle, again = false) {
   if (!validDay(day) || !validDay(cycle))
     throw new Error("Invalid archive date");
-  await seedDates(db, [day], cycle);
+  await seedDates(db, [day], cycle, again);
+}
+// Local hours after which today and yesterday are fetched again. The first pass of a
+// day starts at midnight, before last night's sleep exists. The second catches late
+// risers and watches that upload late.
+const refreshHours = [9, 13];
+export function refreshSlot(env, now) {
+  const hour = localHour(now, env.GARMIN_TIMEZONE);
+  const passed = refreshHours.findLast((h) => h <= hour) ?? 0;
+  return (
+    calendarDay(now, env.GARMIN_TIMEZONE) + "T" + String(passed).padStart(2, "0")
+  );
+}
+const markRefreshed = (env, now) =>
+  stmt(
+    env.DB,
+    "INSERT INTO settings VALUES('refreshed',?) ON CONFLICT(key) DO UPDATE SET value=max(value,excluded.value)",
+    refreshSlot(env, now),
+  ).run();
+export async function requeueCurrent(env, now) {
+  const today = calendarDay(now, env.GARMIN_TIMEZONE);
+  await seedDates(env.DB, [today, offsetDay(today, -1)], today, true);
+  await markRefreshed(env, now);
+}
+// Scheduled version of requeueCurrent: at most once per refresh hour.
+export async function seedRefresh(env, now) {
+  const last = await stmt(
+    env.DB,
+    "SELECT value FROM settings WHERE key='refreshed'",
+  ).first();
+  if (last && last.value >= refreshSlot(env, now)) return false;
+  await requeueCurrent(env, now);
+  return true;
 }
 export async function seedRecent(env, now) {
   const today = calendarDay(now, env.GARMIN_TIMEZONE);
@@ -61,6 +97,7 @@ export async function seedRecent(env, now) {
     "INSERT INTO settings VALUES('recent',?) ON CONFLICT(key) DO UPDATE SET value=max(value,excluded.value)",
     today,
   ).run();
+  await markRefreshed(env, now);
   return true;
 }
 // Gradually revisit dates missed during downtime and optionally work backwards
@@ -136,11 +173,23 @@ const hex = (bytes) =>
   [...new Uint8Array(bytes)]
     .map((n) => n.toString(16).padStart(2, "0"))
     .join("");
+// Responses are stored by content, so days without data share one object. R2 accepts one
+// write per second to a key, and a tick can collect several such days faster than that.
+const written = new WeakMap();
+async function putOnce(bucket, key, bytes, sha) {
+  if (!written.has(bucket)) written.set(bucket, new Map());
+  const recent = written.get(bucket);
+  const now = Date.now();
+  for (const [old, at] of recent) if (now - at >= 2000) recent.delete(old);
+  if (recent.has(key)) return;
+  await bucket.put(key, bytes, { sha256: sha });
+  recent.set(key, Date.now());
+}
 async function saveJson(bucket, raw) {
   const bytes = new TextEncoder().encode(JSON.stringify(raw));
   const sha = hex(await crypto.subtle.digest("SHA-256", bytes));
   const key = "v1/json/" + sha;
-  await bucket.put(key, bytes, { sha256: sha });
+  await putOnce(bucket, key, bytes, sha);
   return { key, sha, size: bytes.byteLength };
 }
 export async function saveFile(bucket, id, body, length) {
@@ -264,10 +313,15 @@ async function verifyFile(bucket, stored) {
     throw new DamagedDownload("Stored file checksum mismatch");
 }
 
+// Errors from this computer's disk, which every other job would hit too.
+const diskErrors = new Set(
+  "EACCES EPERM EROFS ENOSPC EDQUOT EIO EMFILE ENOTDIR".split(" "),
+);
 export class DeferredJobError extends Error {
-  constructor(message, details) {
+  constructor(message, details, cause) {
     super(message);
     this.details = details;
+    this.storage = diskErrors.has(cause?.code);
   }
 }
 
@@ -320,7 +374,15 @@ async function confirmOwner(client, expected, today, alreadyRead) {
   for (let i = 0; i < 7; i++) {
     const day = offsetDay(today, -i);
     if (day === alreadyRead) continue;
-    const tag = await ownerTag(await client.read("daily", day));
+    let summary;
+    try {
+      summary = await client.read("daily", day);
+    } catch (error) {
+      // Other jobs need this same check, so they would all repeat the failed request.
+      error.shared = true;
+      throw error;
+    }
+    const tag = await ownerTag(summary);
     if (!tag) continue;
     if (tag !== expected) throw new OwnerMismatch();
     return tag;
@@ -389,7 +451,15 @@ export async function runOne(
       const today = calendarDay(now, env.GARMIN_TIMEZONE);
       if (expected && !bound && kind !== "daily")
         owner = await confirmOwner(client, expected, today);
-      const raw = await client.read(kind, key);
+      let raw;
+      try {
+        raw = await client.read(kind, key);
+      } catch (error) {
+        // The owner check for the next job would start with this same summary.
+        if (expected && !bound && kind === "daily" && key === today)
+          error.shared = true;
+        throw error;
+      }
       if (kind === "daily") {
         owner = await ownerTag(raw);
         if (expected && !bound && !owner)
@@ -454,6 +524,7 @@ export async function runOne(
       );
     if (kind === "file")
       writes.push(
+        fenced("DELETE FROM settings WHERE key=? AND" + guard, "no_file:" + key),
         fenced(
           "INSERT INTO jobs(kind,key,cycle) SELECT 'verify',?,? WHERE" +
             guard +
@@ -466,8 +537,13 @@ export async function runOne(
       if (display.length)
         writes.push(
           fenced(
-            "INSERT OR IGNORE INTO jobs(kind,key,cycle) SELECT 'file',value,? FROM json_each(?) WHERE" +
-              guard,
+            // Look again for a file Garmin did not have the last time this list was read.
+            "INSERT INTO jobs(kind,key,cycle) SELECT 'file',value,? FROM json_each(?) WHERE" +
+              guard +
+              " ON CONFLICT(kind,key) DO UPDATE SET cycle=excluded.cycle,done=0,attempts=0,error=NULL,available=0" +
+              " WHERE jobs.done=1 AND EXISTS(SELECT 1 FROM settings WHERE settings.key='no_file:'||jobs.key)" +
+              // Archive sync can deliver the file from another installation.
+              " AND NOT EXISTS(SELECT 1 FROM samples WHERE samples.kind='file' AND samples.key=jobs.key)",
             job.cycle,
             JSON.stringify(display.map((a) => a.id)),
           ),
@@ -491,6 +567,36 @@ export async function runOne(
       kind,
     };
   } catch (e) {
+    // Garmin has no file for some activities. Record that and move on, unless this
+    // replaces a damaged download, which shows that a file did exist.
+    if (
+      e instanceof NoActivityFile &&
+      !(await stmt(
+        db,
+        "SELECT 1 FROM settings WHERE key=?",
+        "repairs:" + key,
+      ).first())
+    ) {
+      const results = await db.batch([
+        fenced(
+          "INSERT OR REPLACE INTO settings SELECT ?,? WHERE" + guard,
+          "no_file:" + key,
+          now.toISOString(),
+        ),
+        stmt(
+          db,
+          "UPDATE jobs SET done=1,lease=NULL,error=NULL WHERE kind=? AND key=? AND lease=?",
+          kind,
+          key,
+          lease,
+        ),
+      ]);
+      return {
+        status: results.at(-1).meta.changes ? "done" : "superseded",
+        kind,
+        file: "none",
+      };
+    }
     // A competing client can establish ownership between the read and commit.
     const mismatch =
       e instanceof OwnerMismatch ||
@@ -529,7 +635,12 @@ export async function runOne(
         new Date().toISOString(),
       ),
     ];
-    if (auth || e.status === 429 || e instanceof IdentityUnavailable)
+    if (
+      auth ||
+      e.shared ||
+      e.status === 429 ||
+      e instanceof IdentityUnavailable
+    )
       writes.push(
         fenced(
           "INSERT INTO settings SELECT 'pause_until',? WHERE" +
@@ -618,6 +729,6 @@ export async function runOne(
       httpStatus: e.status ?? null,
       attempt: job.attempts,
       retryAt: new Date(retry).toISOString(),
-    });
+    }, e);
   }
 }

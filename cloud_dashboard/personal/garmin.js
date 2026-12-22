@@ -37,6 +37,19 @@ export function calendarDay(time, zone) {
     );
   return formatters.get(zone).format(time);
 }
+const hours = new Map();
+export function localHour(time, zone) {
+  if (!hours.has(zone))
+    hours.set(
+      zone,
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone: zone,
+        hour: "2-digit",
+        hourCycle: "h23",
+      }),
+    );
+  return Number(hours.get(zone).format(time));
+}
 export function offsetDay(day, n) {
   return new Date(Date.parse(day) + n * 86400000).toISOString().slice(0, 10);
 }
@@ -45,6 +58,12 @@ export class ApiFailure extends Error {
     super("Garmin HTTP " + status);
     this.status = status;
     this.retryAfter = retryAfter;
+  }
+}
+// Garmin has no file for this activity. Separate from a 404 on login or other paths.
+export class NoActivityFile extends ApiFailure {
+  constructor() {
+    super(404);
   }
 }
 function checked(response) {
@@ -63,7 +82,7 @@ function checked(response) {
 export function garminClient(key, request = fetch) {
   if (!key) throw new Error("Garmin key missing");
   let token;
-  async function exchange() {
+  async function login() {
     const response = checked(
       await request(host + tokenPath, {
         method: "POST",
@@ -84,6 +103,15 @@ export function garminClient(key, request = fetch) {
       throw new Error("Unexpected token format");
     return value;
   }
+  async function exchange() {
+    try {
+      return await login();
+    } catch (error) {
+      // Every request needs a login, so the collector pauses them all after this.
+      error.shared = true;
+      throw error;
+    }
+  }
   async function get(path) {
     token ??= await exchange();
     const run = () =>
@@ -102,9 +130,9 @@ export function garminClient(key, request = fetch) {
     async read(kind, key) {
       if (kind === "file") {
         if (!/^\d+$/.test(key)) throw new Error("Invalid activity ID");
-        const response = checked(
-          await get("/download-service/files/activity/" + key),
-        );
+        const download = await get("/download-service/files/activity/" + key);
+        if (download.status === 404) throw new NoActivityFile();
+        const response = checked(download);
         if (!response.body || response.status === 204)
           throw new Error("Empty activity file");
         return response;

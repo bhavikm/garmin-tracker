@@ -287,24 +287,34 @@ def sync_archive(direction, root, config):
         return counts
 
 
+CREDENTIALS = {
+    "CLOUDFLARE_API_TOKEN",
+    "GARMIN_SYNC_R2_ACCESS_KEY_ID",
+    "GARMIN_SYNC_R2_SECRET_ACCESS_KEY",
+    "CLOUDFLARE_ACCESS_CLIENT_ID",
+    "CLOUDFLARE_ACCESS_CLIENT_SECRET",
+}
+
+
+def check_credentials(values):
+    # HTTP clients quote an invalid header in their error, which would put the token in a log.
+    for name in sorted(CREDENTIALS & values.keys()):
+        if values[name] and not re.fullmatch(r"[\x21-\x7e]+", values[name]):
+            raise ValueError(f"{name} contains a space, line break or unsupported character")
+
+
 def load_credentials(path):
     path = path.resolve(strict=True)
     if path.stat().st_mode & 0o077:
         raise ValueError("Credentials file must be private (chmod 600)")
     values = json.loads(path.read_text())
-    allowed = {
-        "CLOUDFLARE_API_TOKEN",
-        "GARMIN_SYNC_R2_ACCESS_KEY_ID",
-        "GARMIN_SYNC_R2_SECRET_ACCESS_KEY",
-        "CLOUDFLARE_ACCESS_CLIENT_ID",
-        "CLOUDFLARE_ACCESS_CLIENT_SECRET",
-    }
     if (
         not isinstance(values, dict)
         or not values
-        or any(k not in allowed or not isinstance(v, str) or not v for k, v in values.items())
+        or any(k not in CREDENTIALS or not isinstance(v, str) or not v for k, v in values.items())
     ):
         raise ValueError("Unexpected credentials-file contents")
+    check_credentials(values)
     os.environ.update(values)
     return path
 
@@ -360,6 +370,8 @@ def main():
         schedule(args.schedule_time or DEFAULT_SCHEDULE_TIME, label=label, argv=argv)
         print(f"Installed {label} for {args.schedule_time or DEFAULT_SCHEDULE_TIME} local time.")
     else:
+        # Some may come from the environment instead of the file.
+        check_credentials(os.environ)
         print(json.dumps(sync_archive(args.direction, root, config)))
 
 

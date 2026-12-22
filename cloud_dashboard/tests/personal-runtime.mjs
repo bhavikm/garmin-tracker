@@ -85,10 +85,11 @@ try {
   assert.equal(p.activities.length, 2);
   assert.deepEqual(p.activities.map((a) => a.swim.pool_length_m), [50, 22.86]);
   assert.equal((await mf.dispatchFetch("https://test.invalid/hosted")).status, 403);
-  for(let i=0;i<3;i++) {
-    const tick=await mf.dispatchFetch("https://test.invalid/tick");
-    assert.equal(tick.status, 200, await tick.text());
-  }
+  // One tick seeds the queue, then collects three responses in separate RPC calls.
+  const before = (await db.prepare("SELECT count(*) AS n FROM jobs WHERE done=1").first()).n;
+  const tick = await mf.dispatchFetch("https://test.invalid/tick");
+  assert.equal(tick.status, 200, await tick.text());
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM jobs WHERE done=1").first()).n, before + 3);
   assert.equal((await db.prepare("SELECT count(*) AS n FROM jobs WHERE kind='daily' AND done=1 AND key=?")
     .bind(new Date().toISOString().slice(0,10)).first()).n, 1);
   console.log(

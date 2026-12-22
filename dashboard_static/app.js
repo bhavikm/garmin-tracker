@@ -226,7 +226,9 @@
   }
   function loadPreferences() {
     try {
-      const saved = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
+      const saved = summaries.reopenedView(
+        JSON.parse(localStorage.getItem(STORE_KEY) || "null"),
+      );
       if (saved && typeof saved === "object") {
         Object.keys(DEFAULTS).forEach((key) => {
           if (typeof saved[key] === typeof DEFAULTS[key])
@@ -429,6 +431,31 @@
       content += `<circle class="spark-point${point.partial ? " partial-point" : ""}" cx="${x(i)}" cy="${y(point.value)}" r="2.4"/><circle class="spark-hit" cx="${x(i)}" cy="${y(point.value)}" r="9" data-tip="${tip}"><title>${escapeHTML(plotTips[tip])}</title></circle>`;
     });
     return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Last seven days: ${values.length} observations; gaps are missing data">${content}</svg>`;
+  }
+  function renderLastNight() {
+    const night = summaries.lastNight(archive, overviewEntries);
+    const panel = $("last-night");
+    panel.hidden =
+      !night || (!night.recorded && archive.provider !== "personal");
+    if (panel.hidden) return;
+    $("last-night-date").textContent = prettyDay(night.day);
+    $("last-night-values").innerHTML = night.recorded
+      ? night.readings
+          .map(({ key, value, usual }) => {
+            const m = metric(key);
+            return compactStat(
+              m.label,
+              formatValue(value, m, true),
+              usual.n
+                ? `28-day average ${averageFormat(usual.mean, m)} · ${usual.n}/${usual.expected} nights`
+                : "No 28-day average yet",
+            );
+          })
+          .join("")
+      : "";
+    $("last-night-note").textContent = night.recorded
+      ? "Collected today, so Garmin may still revise it. Averages end yesterday."
+      : "No sleep collected for last night yet. It appears after your watch syncs and the next collection runs.";
   }
   function renderTiles() {
     const anchor = addDays(archive.today, -1);
@@ -764,6 +791,7 @@
     }
   }
   function renderOverview(rows) {
+    renderLastNight();
     renderTiles();
     renderInsightsOverview();
     if (!detailOpen) return;
@@ -1633,6 +1661,8 @@
         throw new Error(
           "The archive response is incomplete. Try refreshing the dashboard.",
         );
+      const newEnd =
+        archive && summaries.movedEnd(state, archive.today, payload.today);
       archive = {
         ...payload,
         activities: Array.isArray(payload.activities) ? payload.activities : [],
@@ -1644,6 +1674,10 @@
         archive,
         addDays(archive.today, -1),
       );
+      if (newEnd) {
+        state.end = newEnd;
+        setPeriod(state.period, false);
+      }
       normalizePreferences();
       populateOptions();
       $("dashboard").hidden = false;

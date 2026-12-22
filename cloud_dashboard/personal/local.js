@@ -3,7 +3,15 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { garminClient, calendarDay, offsetDay, validDay } from "./garmin.js";
-import { seed, seedRecent, seedBackfill, runOne, stmt } from "./collector.js";
+import {
+  DeferredJobError,
+  requeueCurrent,
+  seed,
+  seedRecent,
+  seedBackfill,
+  runOne,
+  stmt,
+} from "./collector.js";
 import { localStore, localFile, localVerify } from "./local-store.js";
 import { drainDaily } from "./local-daily.js";
 import { serveLocal } from "./local-server.js";
@@ -63,8 +71,13 @@ async function main() {
         )
           throw new Error("Use a valid non-future YYYY-MM-DD range");
         for (let day = from; day <= (to ?? from); day = offsetDay(day, 1))
-          await seed(env.DB, day, today);
-      } else await seedRecent(env, new Date());
+          await seed(env.DB, day, today, true);
+      } else {
+        await seedRecent(env, new Date());
+        // Today may already be collected, by an earlier run or a named range. Fetch it
+        // and yesterday again for newer readings. Dates still queued are unaffected.
+        await requeueCurrent(env, new Date());
+      }
       if (!from) await seedBackfill(env, new Date());
       const options = { client, storeFile: localFile, checkFile: localVerify };
       let completed = 0;
@@ -72,7 +85,16 @@ async function main() {
         completed = await drainDaily(env, options);
       } else {
         for (;;) {
-          const r = await runOne(env, options);
+          let r;
+          try {
+            r = await runOne(env, options);
+          } catch (error) {
+            // The retry is saved. One failed response must not hold up the rest.
+            if (!(error instanceof DeferredJobError) || error.storage)
+              throw error;
+            console.error(error.message);
+            continue;
+          }
           if (r.status === "idle") break;
           if (r.status === "paused")
             throw new Error("Garmin requests paused after upstream error");

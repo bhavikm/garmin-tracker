@@ -28,9 +28,16 @@ Work through these steps in order. Stop after each one and tell the person what 
    future) a few weeks at a time. If it stops with "Garmin requests paused", stop and
    tell them. Unfinished days stay queued, and the next plain
    `node cloud_dashboard/personal/local.js sync` or scheduled run carries on. Don't
-   repeat a range already collected; that fetches those days again.
+   repeat a range already collected; that fetches those days again. For newer readings
+   from today and yesterday, run plain `sync` again at any time.
 5. **Check it worked.** `node cloud_dashboard/personal/local.js status` shows what has
-   been collected.
+   been collected. If a scheduled run failed or data is missing, read its log:
+   - **macOS:** `~/Library/Logs/Garmin Tracker/`, one file per schedule. If a schedule
+     has no log, rerun its `--schedule` command to turn logging on.
+   - **Linux:** `journalctl --user -u org.garmin-personal.sync`.
+   - **Cloudflare:** the collector Worker's logs in the owner's Cloudflare dashboard.
+
+   Logs hold job status and errors, not measurements or keys.
 6. **Health reviews.** For reviews or questions about their data, follow
    `ANALYSIS_GUIDE.md`. Use `python3 personal_report.py daily` or `weekly`, or
    `local_analysis.py` for ad hoc analysis.

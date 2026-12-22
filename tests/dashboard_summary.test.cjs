@@ -4,6 +4,9 @@ const {
   ACTIVITY_METRICS,
   buildOverview,
   activityDays,
+  lastNight,
+  movedEnd,
+  reopenedView,
 } = require("../dashboard_static/summary.js");
 
 const metrics = [
@@ -256,4 +259,44 @@ test("summary calculations never mutate input", () => {
   buildOverview(data, anchor);
   activityDays(data, "api");
   assert.equal(JSON.stringify(data), before);
+});
+
+test("last night uses today's row, keeps gaps and leaves averages ending yesterday", () => {
+  const data = {
+    ...archive([
+      { day: "2026-10-04", sleep_hours: 6 },
+      { day: "2026-10-05", sleep_hours: 8 },
+      { day: "2026-10-06", sleep_hours: 7.5, sleep_score: 0, partial_metrics: ["sleep_hours"] },
+    ]),
+    today: "2026-10-06",
+  };
+  const overview = buildOverview(data, anchor);
+  const night = lastNight(data, overview);
+  assert.equal(night.day, "2026-10-06");
+  assert.equal(night.recorded, true);
+  assert.deepEqual(night.readings.map((r) => r.value), [7.5, 0, null]);
+  assert.equal(night.readings[0].usual.mean, 7);
+  assert.equal(night.readings[0].usual.n, 2);
+  // An older night is never shown as last night.
+  assert.equal(lastNight({ ...data, today: "2026-10-07" }, overview).recorded, false);
+  assert.equal(lastNight({ ...data, today: undefined }, overview), null);
+});
+
+test("rolling views reopen on the newest days and custom ranges keep their dates", () => {
+  const dates = { start: "2026-10-29", end: "2026-11-27" };
+  assert.deepEqual(reopenedView({ period: "month", metric: "steps", ...dates }), {
+    period: "month",
+    metric: "steps",
+  });
+  assert.deepEqual(reopenedView({ period: "custom", ...dates }), { period: "custom", ...dates });
+  assert.equal(reopenedView(null), null);
+});
+
+test("an open page moves with a new day only from the newest rolling views", () => {
+  const moved = (view) => movedEnd({ period: "week", ...view }, "2026-10-05", "2026-10-06");
+  assert.equal(moved({ end: "2026-10-04" }), "2026-10-05");
+  assert.equal(moved({ end: "2026-10-05" }), "2026-10-06");
+  assert.equal(moved({ end: "2026-09-20" }), null);
+  assert.equal(moved({ end: "2026-10-04", period: "custom" }), null);
+  assert.equal(movedEnd({ period: "week", end: "2026-10-04" }, "2026-10-05", "2026-10-05"), null);
 });

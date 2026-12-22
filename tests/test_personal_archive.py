@@ -185,6 +185,38 @@ def test_daily_scheduler_installs_one_calendar_trigger(tmp_path, monkeypatch, pl
         assert commands[-1] == ["systemctl", "--user", "restart", label + ".timer"]
 
 
+def test_macos_schedule_logs_output_and_upgrades_older_installs(tmp_path, monkeypatch):
+    import plistlib
+    import subprocess
+
+    import setup_personal as setup
+
+    monkeypatch.setattr(setup.sys, "platform", "darwin")
+    monkeypatch.setattr(setup.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(setup, "NODE", "/usr/bin/node")
+    monkeypatch.setattr(
+        setup.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0)
+    )
+    monkeypatch.setattr(setup, "run", lambda *a: None)
+    label = "org.garmin-personal.sync"
+    path = tmp_path / "Library/LaunchAgents" / (label + ".plist")
+    path.parent.mkdir(parents=True)
+    older = {
+        "Label": label,
+        "ProgramArguments": ["/usr/bin/node", str(setup.LOCAL), "daily-sync"],
+        "StartCalendarInterval": {"Hour": 4, "Minute": 0},
+    }
+    path.write_bytes(plistlib.dumps(older))
+    setup.schedule()
+    job = plistlib.loads(path.read_bytes())
+    log = tmp_path / "Library/Logs/Garmin Tracker" / (label + ".log")
+    assert job == {**older, "StandardOutPath": str(log), "StandardErrorPath": str(log)}
+    assert log.parent.is_dir()
+    path.write_bytes(plistlib.dumps({**job, "StandardOutPath": "/elsewhere.log"}))
+    with pytest.raises(SystemExit, match="different schedule"):
+        setup.schedule()
+
+
 @pytest.mark.parametrize("clock", ["00:00", "04:00", "23:59"])
 def test_schedule_time_accepts_valid_clock(clock):
     from setup_personal import schedule_time
@@ -924,3 +956,26 @@ def test_idle_redeployment_verifies_schedule_only(monkeypatch, capsys):
     monkeypatch.setattr(setup, "run", run)
     setup.wait_for_collection("config", {}, "2026-01-01T00:00:00.000Z")
     assert "key remains unverified" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value", ["synthetic\n", "syn thetic", "synthétic"])
+def test_credentials_that_an_http_error_could_quote_are_rejected(tmp_path, monkeypatch, value):
+    import sys
+
+    import personal_sync as sync
+
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "")
+    path = tmp_path / "private.json"
+    path.write_text(json.dumps({"CLOUDFLARE_API_TOKEN": value}))
+    path.chmod(0o600)
+    with pytest.raises(ValueError, match="CLOUDFLARE_API_TOKEN contains") as error:
+        sync.load_credentials(path)
+    assert "thetic" not in str(error.value)
+
+    # The same token inherited from the environment is stopped before any request.
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", value)
+    monkeypatch.setattr(sync, "sync_archive", lambda *_: pytest.fail("sync started"))
+    monkeypatch.setattr(sys, "argv", ["personal_sync.py", "pull", "--config", str(path)])
+    with pytest.raises(ValueError, match="CLOUDFLARE_API_TOKEN contains") as error:
+        sync.main()
+    assert "thetic" not in str(error.value)

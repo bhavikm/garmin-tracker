@@ -7,7 +7,7 @@ import { localStore, localFile } from "../personal/local-store.js";
 import { DeferredJobError, seed, runOne, stmt } from "../personal/collector.js";
 import { drainDaily } from "../personal/local-daily.js";
 import hosted, { serve } from "../personal/worker.js";
-import { garminClient, ApiFailure } from "../personal/garmin.js";
+import { calendarDay, garminClient, ApiFailure, NoActivityFile } from "../personal/garmin.js";
 import { project } from "../personal/projection.js";
 import { activityUpdates, applyUpdates, updateSql } from "../personal/reproject.js";
 
@@ -787,4 +787,282 @@ test("an idle schedule is distinguishable from pending work after redeployment",
   stmt(env.DB, "UPDATE jobs SET done=1").run();
   await hosted.scheduled({}, env);
   assert.ok(idle().value);
+});
+
+test("today can be collected again the same day without disturbing pending work", async (t) => {
+  const { requeueCurrent, seedRecent, seedRefresh } =
+    await import("../personal/collector.js");
+  const env = await setup(t); // Melbourne, UTC+11 on these dates
+  const at = (iso) => new Date(iso);
+  const pending = () =>
+    stmt(env.DB, "SELECT kind,key FROM jobs WHERE done=0 ORDER BY key,kind").all().results;
+  const finish = () => stmt(env.DB, "UPDATE jobs SET done=1").run();
+  assert.equal(await seedRecent(env, at("2026-12-19T13:10:00Z")), true); // 00:10 on the 20th
+  finish();
+  // Nothing until the first refresh hour, then today and yesterday once per slot.
+  assert.equal(await seedRefresh(env, at("2026-12-19T21:59:00Z")), false);
+  assert.equal(await seedRefresh(env, at("2026-12-19T22:00:00Z")), true);
+  assert.deepEqual([...new Set(pending().map((j) => j.key))], ["2026-12-19", "2026-12-20"]);
+  assert.equal(pending().length, 12);
+  assert.equal(await seedRefresh(env, at("2026-12-19T23:00:00Z")), false);
+  finish();
+  assert.equal(await seedRefresh(env, at("2026-12-20T02:00:00Z")), true);
+  finish();
+  assert.equal(await seedRefresh(env, at("2026-12-20T12:00:00Z")), false);
+  // A first run later in the day already has that slot's data.
+  assert.equal(await seedRecent(env, at("2026-12-21T03:00:00Z")), true);
+  finish();
+  assert.equal(await seedRefresh(env, at("2026-12-21T03:10:00Z")), false);
+  // A retry that is still waiting keeps its delay.
+  stmt(env.DB, "UPDATE jobs SET done=0,available=99,attempts=3 WHERE kind='sleep' AND key='2026-12-21'").run();
+  await requeueCurrent(env, at("2026-12-21T04:00:00Z"));
+  assert.equal(pending().length, 12);
+  const waiting = stmt(env.DB, "SELECT available,attempts FROM jobs WHERE kind='sleep' AND key='2026-12-21'").first();
+  assert.deepEqual({ ...waiting }, { available: 99, attempts: 3 });
+});
+
+test("a refreshed night replaces the empty response collected at midnight", async (t) => {
+  const { requeueCurrent, seedRecent } = await import("../personal/collector.js");
+  const env = await setup(t);
+  let night = null;
+  const client = {
+    read: async (kind, day) =>
+      kind === "activities" ? [] : kind === "sleep" && day === "2026-12-20" ? night : null,
+  };
+  const drain = async (now) => {
+    while ((await runOne(env, { client, now })).status === "done") {}
+  };
+  const midnight = new Date("2026-12-19T13:10:00Z"), morning = new Date("2026-12-19T22:10:00Z");
+  await seedRecent(env, midnight);
+  await drain(midnight);
+  night = { calendarDate: "2026-12-20", sleepTimeSeconds: 27000 };
+  await requeueCurrent(env, morning);
+  await drain(morning);
+  const row = stmt(env.DB, "SELECT display FROM samples WHERE kind='sleep' AND key='2026-12-20'").first();
+  assert.equal(JSON.parse(row.display).sleep_hours, 7.5);
+  assert.equal(stmt(env.DB, "SELECT count(*) n FROM revisions WHERE kind='sleep' AND key='2026-12-20'").first().n, 2);
+});
+
+test("an activity without a file settles, is counted, and is checked with the next list", async (t) => {
+  const { collectionStatus } = await import("../personal/view.js");
+  const { localVerify } = await import("../personal/local-store.js");
+  const env = await setup(t), day = "2026-10-20";
+  let available = false, listed = true, downloads = 0;
+  const client = {
+    read: async (kind) => {
+      if (kind === "activities")
+        return listed ? [{ activityId: 42, startTimeLocal: day + " 10:00:00" }] : [];
+      if (kind !== "file") return null;
+      downloads++;
+      if (!available) throw new NoActivityFile();
+      return new Response("file");
+    },
+  };
+  const drain = async () => {
+    while ((await runOne(env, { client, storeFile: localFile, checkFile: localVerify })).status === "done") {}
+  };
+  const files = async () => (await collectionStatus(env)).freshness;
+  await seed(env.DB, day, day);
+  await drain();
+  let state = await files();
+  assert.deepEqual([state.pending_jobs, state.collection_failures, state.activities_without_file], [0, 0, 1]);
+  // Deleting the activity in Garmin clears the count. Restoring it tries the file again.
+  listed = false;
+  await seed(env.DB, day, day, true);
+  await drain();
+  assert.equal((await files()).activities_without_file, 0);
+  assert.equal(downloads, 1);
+  listed = available = true;
+  await seed(env.DB, day, day, true);
+  await drain();
+  state = await files();
+  assert.deepEqual([state.pending_jobs, state.collection_failures, state.activities_without_file], [0, 0, 0]);
+  assert.equal(stmt(env.DB, "SELECT count(*) n FROM samples WHERE kind='file'").first().n, 1);
+  // A verified file is not downloaded again when its list is.
+  assert.equal(downloads, 2);
+  await seed(env.DB, day, day, true);
+  await drain();
+  assert.equal(stmt(env.DB, "SELECT done FROM jobs WHERE kind='activities'").first().done, 1);
+  assert.equal(downloads, 2);
+});
+
+test("only a missing file settles: a lost replacement and a failed login keep retrying", async (t) => {
+  const env = await setup(t);
+  stmt(env.DB, "INSERT INTO jobs(kind,key,cycle) VALUES('file','7','2026-10-01')").run();
+  stmt(env.DB, "INSERT INTO settings VALUES('repairs:7',1)").run();
+  await assert.rejects(
+    runOne(env, { client: { read: async () => { throw new NoActivityFile(); } } }),
+    DeferredJobError,
+  );
+  assert.equal(stmt(env.DB, "SELECT done FROM jobs").first().done, 0);
+  const respond = (login, file) =>
+    garminClient("synthetic", async (_url, init) =>
+      init.method === "POST" ? new Response("token", { status: login }) : new Response("", { status: file }));
+  await assert.rejects(respond(200, 404).read("file", "7"), NoActivityFile);
+  await assert.rejects(respond(404, 200).read("file", "7"), (e) => !(e instanceof NoActivityFile) && e.status === 404);
+});
+
+test("manual sync finishes other work after a failure and refreshes today when repeated", async (t) => {
+  const { execFile } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const root = await mkdtemp(join(tmpdir(), "garmin-cli-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  // Replace fetch before the CLI loads, so nothing leaves this machine.
+  const stub = join(root, "stub.mjs");
+  await writeFile(stub, `
+    let calls = 0;
+    globalThis.fetch = async (url) => {
+      const { pathname: path, searchParams: q } = new URL(url);
+      if (path.endsWith("/token")) return new Response("token");
+      calls++;
+      if (path.includes("/sleep/") && q.get("date") === "2026-10-02") return new Response("", { status: 503 });
+      if (path.includes("/activities")) return Response.json([]);
+      return new Response(null, { status: 204 });
+    };
+    process.on("exit", () => console.log("requests " + calls));`);
+  const cli = (...args) => new Promise((done) => execFile(
+    process.execPath,
+    ["--import", stub, fileURLToPath(new URL("../personal/local.js", import.meta.url)), "sync", ...args],
+    { env: { ...process.env, GARMIN_PERSONAL_DIR: join(root, "archive"), GARMIN_PERSONAL_API_KEY: "synthetic", GARMIN_TIMEZONE: "UTC", GARMIN_HISTORY_START: "" } },
+    (error, stdout, stderr) => done({ code: error?.code ?? 0, stdout, stderr }),
+  ));
+  const range = await cli("2026-10-01", "2026-10-03");
+  assert.equal(range.code, 1);
+  assert.match(range.stdout, /"completed":17,"pending":1/);
+  assert.match(range.stderr, /Garmin HTTP 503/);
+  const single = ["2026-10-01", "2026-10-01"];
+  assert.match((await cli(...single)).stdout, /"completed":6,.*\n?requests 6/s);
+  // A range that includes today must not make the next plain sync skip it.
+  const today = new Date().toISOString().slice(0, 10);
+  assert.match((await cli(today, today)).stdout, /requests 6/);
+  assert.match((await cli()).stdout, /requests 42/);
+  assert.match((await cli()).stdout, /requests 12/);
+});
+
+test("the missing-file count follows late retries and corrected activity dates", async (t) => {
+  const { collectionStatus } = await import("../personal/view.js");
+  const env = await setup(t), first = "2026-10-20", second = "2026-10-21";
+  let day = first, failure = new ApiFailure(503);
+  const client = {
+    read: async (kind, key) => {
+      if (kind === "file") throw failure;
+      if (kind !== "activities") return null;
+      return key === day ? [{ activityId: 42, startTimeLocal: day + " 10:00:00" }] : [];
+    },
+  };
+  const drain = async () => {
+    for (;;) {
+      try {
+        if ((await runOne(env, { client })).status !== "done") return;
+      } catch (error) {
+        assert.ok(error instanceof DeferredJobError);
+      }
+    }
+  };
+  const count = async () => (await collectionStatus(env)).freshness.activities_without_file;
+  const collect = async (days) => {
+    for (const d of days) await seed(env.DB, d, second, true);
+    await drain();
+  };
+  await collect([first]); // The download fails for now, then the activity is deleted.
+  day = null;
+  await collect([first]);
+  failure = new NoActivityFile();
+  stmt(env.DB, "UPDATE jobs SET available=0 WHERE kind='file'").run();
+  await drain();
+  assert.equal(await count(), 0);
+  day = first; // Restored, then corrected to the next day. Newer dates are read first.
+  await collect([first]);
+  assert.equal(await count(), 1);
+  day = second;
+  await collect([first, second]);
+  assert.equal(await count(), 1);
+});
+
+test("identical responses collected together are stored with one write", async (t) => {
+  const env = await setup(t), day = "2026-10-20", puts = [];
+  const put = env.ARCHIVE.put;
+  env.ARCHIVE.put = (key, ...rest) => (puts.push(key), put(key, ...rest));
+  await seed(env.DB, day, day);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-22") });
+  const client = { read: async (kind) => (kind === "activities" ? [] : null) };
+  while ((await runOne(env, { client })).status === "done") {}
+  assert.equal(puts.length, 2); // null and []
+  assert.equal(stmt(env.DB, "SELECT count(*) n FROM samples").first().n, 6);
+  // Later writes still go through, which restores an object that was lost.
+  t.mock.timers.tick(2000);
+  await seed(env.DB, day, day, true);
+  await runOne(env, { client });
+  assert.equal(puts.length, 3);
+});
+
+test("a file delivered by archive sync is not counted missing or downloaded again", async (t) => {
+  const { collectionStatus } = await import("../personal/view.js");
+  const env = await setup(t), day = "2026-10-20";
+  let downloads = 0;
+  const client = {
+    read: async (kind) => {
+      if (kind === "activities") return [{ activityId: 42, startTimeLocal: day + " 10:00:00" }];
+      if (kind !== "file") return null;
+      downloads++;
+      throw new NoActivityFile();
+    },
+  };
+  const collect = async () => {
+    await seed(env.DB, day, day, true);
+    while ((await runOne(env, { client })).status === "done") {}
+    return (await collectionStatus(env)).freshness.activities_without_file;
+  };
+  assert.equal(await collect(), 1);
+  stmt(env.DB, "INSERT INTO samples VALUES('file','42','2026-10-21','v1/files/42/synced','null')").run();
+  assert.equal(await collect(), 0);
+  assert.equal(downloads, 1);
+});
+
+test("a failed login or owner check pauses every request until its retry is due", async (t) => {
+  const env = await setup(t), day = "2026-10-20";
+  await seed(env.DB, day, day);
+  for (const fail of [
+    () => new Response("", { status: 503, headers: { "Retry-After": "600" } }),
+    () => { throw new TypeError("fetch failed"); },
+  ]) {
+    let logins = 0;
+    const client = garminClient("synthetic", async () => (logins++, fail()));
+    await assert.rejects(runOne(env, { client }), DeferredJobError);
+    assert.equal((await runOne(env, { client })).status, "paused");
+    assert.equal(logins, 1);
+    stmt(env.DB, "DELETE FROM settings WHERE key='pause_until'").run();
+  }
+  // With a known owner, a failed owner check also affects every job.
+  stmt(env.DB, "INSERT INTO settings VALUES('owner_sha256','synthetic-owner')").run();
+  stmt(env.DB, "UPDATE jobs SET done=1 WHERE kind='daily'").run();
+  for (const dailyDone of [1, 0]) {
+    // Today's own summary doubles as the owner check, so its failure counts too.
+    stmt(env.DB, "UPDATE jobs SET done=?,available=0,key=? WHERE kind='daily'",
+      dailyDone, calendarDay(new Date(), env.GARMIN_TIMEZONE)).run();
+    let checks = 0;
+    const unavailable = { read: async () => { checks++; throw new ApiFailure(503, 600); } };
+    await assert.rejects(runOne(env, { client: unavailable }), DeferredJobError);
+    assert.equal((await runOne(env, { client: unavailable })).status, "paused");
+    assert.equal(checks, 1);
+    stmt(env.DB, "DELETE FROM settings WHERE key='pause_until'").run();
+  }
+  stmt(env.DB, "DELETE FROM settings WHERE key IN ('pause_until','owner_sha256')").run();
+  // A failure on one endpoint still leaves the others running.
+  const client = garminClient("synthetic", async (_url, init) =>
+    init.method === "POST" ? new Response("token") : new Response("", { status: 503 }));
+  await assert.rejects(runOne(env, { client }), DeferredJobError);
+  assert.notEqual((await runOne(env, { client: { read: async () => null } })).status, "paused");
+});
+
+test("local collection stops when the disk cannot be written", async (t) => {
+  const { drainDaily } = await import("../personal/local-daily.js");
+  const env = await setup(t), day = "2026-10-20";
+  await seed(env.DB, day, day);
+  let requests = 0;
+  env.ARCHIVE.put = async () => { throw Object.assign(new Error("no space"), { code: "ENOSPC" }); };
+  const client = { read: async (kind) => (requests++, kind === "activities" ? [] : null) };
+  await assert.rejects(drainDaily(env, { client }), (e) => e instanceof DeferredJobError && e.storage);
+  assert.equal(requests, 1);
+  assert.equal(stmt(env.DB, "SELECT count(*) n FROM jobs WHERE done=0").first().n, 6);
 });

@@ -84,10 +84,17 @@ def schedule(at=DEFAULT_SCHEDULE_TIME, *, label="org.garmin-personal.sync", argv
     if sys.platform == "darwin":
         path = Path.home() / "Library/LaunchAgents" / (label + ".plist")
         path.parent.mkdir(parents=True, exist_ok=True)
+        # launchd discards output unless told otherwise. Linux keeps it in the journal.
+        logs = Path.home() / "Library/Logs/Garmin Tracker"
+        logs.mkdir(parents=True, exist_ok=True, mode=0o700)
+        output = dict.fromkeys(
+            ("StandardOutPath", "StandardErrorPath"), str(logs / (label + ".log"))
+        )
         data = plistlib.dumps(
             {
                 "Label": label,
                 "ProgramArguments": argv,
+                **output,
                 "StartCalendarInterval": {"Hour": hour, "Minute": minute},
             }
         )
@@ -96,8 +103,11 @@ def schedule(at=DEFAULT_SCHEDULE_TIME, *, label="org.garmin-personal.sync", argv
         if previous is not None and changed:
             old = plistlib.loads(previous)
             old_time = old.pop("StartCalendarInterval", None)
+            # Schedules installed before logging was added have neither key.
+            old_output = {key: old.pop(key) for key in output if key in old}
             if (
                 old != {"Label": label, "ProgramArguments": argv}
+                or old_output not in ({}, output)
                 or not isinstance(old_time, dict)
                 or set(old_time) != {"Hour", "Minute"}
             ):
@@ -334,7 +344,7 @@ def check_private_dashboard(url, issuer):
 
 def wait_for_collection(dest, env, since):
     print(
-        "Waiting for the first archived response (one job every ten minutes). "
+        "Waiting for the first archived response (up to four jobs every ten minutes). "
         "Ctrl-C ends this check and leaves cloud collection scheduled.",
         flush=True,
     )

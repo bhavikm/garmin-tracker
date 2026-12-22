@@ -5,6 +5,8 @@ import {
   DeferredJobError,
   stmt,
   seedRecent,
+  seedRefresh,
+  refreshSlot,
   seedBackfill,
   runOne,
 } from "./collector.js";
@@ -54,6 +56,7 @@ export default {
       return new Response(null, { status: 403, headers });
     return serve(request, env);
   },
+  // Does one unit of work and returns its status, so the caller can decide to continue.
   async scheduled(_event, env) {
     if (!env.GARMIN_PERSONAL_API_KEY) throw new Error("Garmin key missing");
     // Within one isolate, reuse the bearer until Garmin requests renewal. A new
@@ -62,7 +65,8 @@ export default {
       client: garminClient(env.GARMIN_PERSONAL_API_KEY),
     };
     const now = new Date(),
-      today = calendarDay(now, env.GARMIN_TIMEZONE);
+      today = calendarDay(now, env.GARMIN_TIMEZONE),
+      slot = refreshSlot(env, now);
     if (session.day !== today) {
       const seeded = await seedRecent(env, now);
       session.day = today;
@@ -70,7 +74,16 @@ export default {
       if (seeded) {
         // Queue bookkeeping and upstream collection each get their own CPU budget.
         console.log(JSON.stringify({ status: "seeded" }));
-        return;
+        return "seeded";
+      }
+    }
+    if (session.slot !== slot) {
+      const seeded = await seedRefresh(env, now);
+      session.slot = slot;
+      if (seeded) {
+        warm.set(env, session);
+        console.log(JSON.stringify({ status: "seeded" }));
+        return "seeded";
       }
     }
     warm.set(env, session);
@@ -86,6 +99,7 @@ export default {
           now.toISOString(),
         ).run();
       console.log(JSON.stringify(result));
+      return result.status;
     } catch (error) {
       // Only emit allowlisted operational fields after the retry was persisted.
       // Keep the failed invocation visible; an upstream outage is not a success.

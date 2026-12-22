@@ -82,9 +82,16 @@ export async function collectionStatus(env, now = new Date()) {
     today,
     today,
   ).first();
+  // Count only activities still listed. A marker can outlive an activity that was deleted
+  // or moved to another date, and keeping it is harmless.
   const jobs = await stmt(
     db,
-    "SELECT count(error) AS failures, count(*) FILTER (WHERE done=0) AS pending FROM jobs",
+    `SELECT count(error) AS failures, count(*) FILTER (WHERE done=0) AS pending,
+    CASE WHEN EXISTS (SELECT 1 FROM settings WHERE key LIKE 'no_file:%') THEN
+      (SELECT count(DISTINCT json_extract(a.value,'$.id')) FROM samples s, json_each(s.display) a
+      WHERE s.kind='activities' AND 'no_file:'||json_extract(a.value,'$.id') IN (SELECT key FROM settings)
+      AND NOT EXISTS (SELECT 1 FROM samples f WHERE f.kind='file' AND f.key=json_extract(a.value,'$.id')))
+    ELSE 0 END AS no_file FROM jobs`,
   ).first();
   const age = info.success ? (now - Date.parse(info.success)) / 3600000 : null;
   return {
@@ -98,6 +105,7 @@ export async function collectionStatus(env, now = new Date()) {
       stale: age === null || age > 36,
       collection_failures: jobs.failures,
       pending_jobs: jobs.pending,
+      activities_without_file: jobs.no_file,
       daily_dates: info.daily_dates,
       indexed_dates: info.dates,
     },

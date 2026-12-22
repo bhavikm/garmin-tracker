@@ -231,6 +231,51 @@
     });
   }
 
+  // Garmin files a night under the date you woke up, so last night belongs to today.
+  // Kept apart from the overview tiles, whose averages end yesterday. `overview` is
+  // buildOverview's result for yesterday.
+  function lastNight(archive, overview) {
+    const today = calendarDay(archive?.today);
+    if (!today) return null;
+    const row = (archive.days || []).find((day) => day.day === today);
+    const usual = new Map(
+      overview.map((entry) => [entry.metric.key, entry.month]),
+    );
+    const readings = ["sleep_hours", "sleep_score", "overnight_hrv_ms"].map(
+      (key) => ({
+        key,
+        value: metricValue(row, key),
+        usual: usual.get(key) || { mean: null, n: 0, expected: 28 },
+      }),
+    );
+    return {
+      day: today,
+      recorded: readings.some((reading) => reading.value !== null),
+      readings,
+    };
+  }
+
+  // Week, month and similar views reopen on the newest days. Only a custom range
+  // keeps its saved dates.
+  function reopenedView(saved) {
+    if (!saved || typeof saved !== "object" || saved.period === "custom")
+      return saved;
+    const { start, end, ...view } = saved;
+    return view;
+  }
+
+  // When a new day begins on an open page, a view of the newest days moves with it,
+  // whether it ended today or yesterday. Returns the new end, or null to stay put.
+  function movedEnd(view, before, after) {
+    if (!calendarDay(before) || !calendarDay(after) || after <= before)
+      return null;
+    if (view.period === "custom") return null;
+    if (view.end === before) return after;
+    return view.end === windowDays(before, 2)[0]
+      ? windowDays(after, 2)[0]
+      : null;
+  }
+
   function canPrepareHourly(payload) {
     const history = payload?.hourly_history;
     return Boolean(
@@ -290,6 +335,9 @@
     ACTIVITY_METRICS,
     buildOverview,
     activityDays,
+    lastNight,
+    reopenedView,
+    movedEnd,
     canPrepareHourly,
     currentCloudSnapshot,
   });

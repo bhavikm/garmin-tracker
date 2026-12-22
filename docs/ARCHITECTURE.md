@@ -38,7 +38,6 @@ Cloud collection runs independently of local report/transfer schedules.
 | Component | Responsibility |
 | --- | --- |
 | `setup_personal.py` | Guided local/cloud installation, owner access, private key input and scheduling. |
-| `package_personal.py` | Allowlisted source ZIP for a new owner's installation; excludes private configuration and data. |
 | `cloud_dashboard/personal/entry.js` | Hosted entrypoint and Durable Object RPC boundary; initializes timezone formatting at startup. |
 | `cloud_dashboard/personal/worker.js` | Portable scheduled handler and authenticated dashboard routes. |
 | `cloud_dashboard/personal/collector.js`, `garmin.js` | Collection queue, backfill, retry handling and official API downloads. |
@@ -79,7 +78,7 @@ Generated files stay under ignored `data/`:
 | `data/personal-cloud/` | Local mirror used by this installation's cloud reporting. |
 | `data/local-personal/` | Derived read-only report cache and provenance. |
 | `data/backups/` | Verified archive backups. |
-| `data/credentials/` | Private scoped credentials, excluded from source distributions. |
+| `data/credentials/` | Private scoped credentials, ignored by Git. |
 | `data/reports/` | JSON evidence, written reports and operational verification. |
 | `data/local/` | Legacy checkpoint/history comparison cache. |
 | `data/raw/`, `data/auth/`, `data/imports/` | Preserved legacy originals, local session and export history. |
